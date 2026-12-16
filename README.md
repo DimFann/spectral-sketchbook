@@ -17,7 +17,7 @@ Development of this project is AI assisted.
 
 ## Platform
 
-The supported desktop target is Windows, built with C++20. The application uses SDL3 and Dear ImGui, fetched at pinned revisions during CMake configuration. Building requires Visual Studio 2022 or newer with **Desktop development with C++**, a Windows SDK, Git, and CMake 3.24 or newer. The first configure requires internet access. Windows Ink pen input is supported; FFmpeg on `PATH` is optional and required only for MP3 import/export.
+The supported desktop targets are Windows x64 and Linux x64, built with C++20. The application uses SDL3 and Dear ImGui, fetched at pinned revisions during CMake configuration. Windows builds use Visual Studio 2022 or newer with **Desktop development with C++**, a Windows SDK, Git, and CMake 3.24 or newer. Linux builds use GCC in an x64 WSL 2 distribution with CMake 3.24 or newer, `pkg-config`, and development files for an SDL3 display backend and at least one audio backend. On Ubuntu/WSL, install ALSA and PulseAudio support with `sudo apt-get install libasound2-dev libpulse-dev`. The first configure requires internet access. Windows Ink pen input is supported; FFmpeg on `PATH` is optional and required only for MP3 import/export.
 
 ## Build, test, and run
 
@@ -35,7 +35,7 @@ To build and copy the distributable executable into `publish/`, run:
 .\build.ps1 -Publish
 ```
 
-The script still runs the test suite, then writes `publish/SpectralSketchbook.exe`, its required runtime DLLs, and dependency license files.
+The script still runs the Windows test suite, then builds and tests the Linux x64 app in WSL. It writes the Windows package to `publish/windows-x64/` and the Linux package to `publish/linux-x64/`, including the executable and license files. The Windows build statically links the MSVC runtime, so it does not need the MSVC runtime DLLs.
 
 ## Drafting a release
 
@@ -46,7 +46,11 @@ The script still runs the test suite, then writes `publish/SpectralSketchbook.ex
 .\draft-release.ps1 -Major
 ```
 
-The script builds and tests the distributable, including required runtime DLLs and dependency license files, then increments the version (`-Major` resets the minor number to zero), commits and pushes the version update, and creates a draft GitHub release with generated notes and all files in `publish/` attached. It requires GitHub CLI (`gh`) authenticated with access to the repository.
+The script builds and tests both x64 targets, packages them into `publish/SpectralSketchbook-v<version>-win-x64.zip` and `publish/SpectralSketchbook-v<version>-linux-x64.zip`, increments the version (`-Major` resets the minor number to zero), commits and pushes the version update, and attaches both ZIPs to a draft GitHub release with generated notes. It requires WSL 2 and GitHub CLI (`gh`) authenticated with access to the repository.
+
+## License
+
+Original Spectral Sketchbook code is licensed under the [MIT License](LICENSE). Third-party libraries and the statically linked MSVC runtime retain their respective license terms; see [dependency and redistribution notes](docs/limitations.md).
 
 If the repository has moved or been renamed, the script preserves an outdated build directory as `build.backup-<unique-id>` and configures a fresh `build/`. You can delete the backup after the new build succeeds. The fresh configure downloads dependencies again.
 

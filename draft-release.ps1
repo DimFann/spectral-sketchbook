@@ -13,6 +13,40 @@ if (-not $gitCommand) { throw 'Git is required.' }
 $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $ghCommand) { throw 'GitHub CLI (gh) is required.' }
 
+function New-ReleaseArchive {
+    param([string]$ArchivePath, [string[]]$Files)
+
+    if (Test-Path -LiteralPath $ArchivePath -PathType Leaf) {
+        Remove-Item -LiteralPath $ArchivePath -Force
+    }
+    $archive = [System.IO.Compression.ZipFile]::Open($ArchivePath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $Files) {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $file, [System.IO.Path]::GetFileName($file), [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+        if ($entries.Count -ne $Files.Count) { throw 'Release archive contents do not match the publish files.' }
+        foreach ($file in $Files) {
+            if ($entries -notcontains [System.IO.Path]::GetFileName($file)) {
+                throw "Release archive is missing $file"
+            }
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+    return $ArchivePath
+}
+
 $versionPath = Join-Path $PSScriptRoot 'VERSION'
 if (-not (Test-Path -LiteralPath $versionPath -PathType Leaf)) {
     throw "Version file not found: $versionPath"
@@ -77,26 +111,47 @@ try {
 
     & (Join-Path $PSScriptRoot 'build.ps1') -Publish
     $publishDir = Join-Path $PSScriptRoot 'publish'
-    $binaryPath = Join-Path $publishDir 'SpectralSketchbook.exe'
-    if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
-        throw "Published executable not found: $binaryPath"
+    $windowsPublishDir = Join-Path $publishDir 'windows-x64'
+    $linuxPublishDir = Join-Path $publishDir 'linux-x64'
+    $windowsExecutable = Join-Path $windowsPublishDir 'SpectralSketchbook.exe'
+    $linuxExecutable = Join-Path $linuxPublishDir 'SpectralSketchbook'
+    foreach ($executable in @($windowsExecutable, $linuxExecutable)) {
+        if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+            throw "Published executable not found: $executable"
+        }
     }
     $installManifest = Join-Path $PSScriptRoot 'build\install_manifest.txt'
     if (-not (Test-Path -LiteralPath $installManifest -PathType Leaf)) {
         throw "Publish manifest not found: $installManifest"
     }
-    $publishRoot = [System.IO.Path]::GetFullPath($publishDir) + [System.IO.Path]::DirectorySeparatorChar
-    $releaseAssets = @(Get-Content -LiteralPath $installManifest | ForEach-Object {
+    $windowsPublishRoot = [System.IO.Path]::GetFullPath($windowsPublishDir) + [System.IO.Path]::DirectorySeparatorChar
+    $windowsFiles = @(Get-Content -LiteralPath $installManifest | ForEach-Object {
         $assetPath = [System.IO.Path]::GetFullPath($_)
-        if (-not $assetPath.StartsWith($publishRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Publish manifest path is outside the publish directory: $assetPath"
+        if (-not $assetPath.StartsWith($windowsPublishRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Windows publish manifest path is outside its directory: $assetPath"
         }
         if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
-            throw "Publish asset not found: $assetPath"
+            throw "Windows publish asset not found: $assetPath"
         }
         $assetPath
     })
-    if ($releaseAssets.Count -eq 0) { throw 'No published release assets were found.' }
+    $linuxFiles = @(Get-ChildItem -LiteralPath $linuxPublishDir -File | Sort-Object Name | ForEach-Object { $_.FullName })
+    foreach ($requiredName in @('LICENSE.txt', 'SDL3-LICENSE.txt', 'DearImGui-LICENSE.txt')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $windowsPublishDir $requiredName) -PathType Leaf)) {
+            throw "Windows publish package is missing $requiredName"
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $linuxPublishDir $requiredName) -PathType Leaf)) {
+            throw "Linux publish package is missing $requiredName"
+        }
+    }
+    if ($windowsFiles.Count -eq 0 -or $linuxFiles.Count -eq 0) { throw 'One or more platform publish packages are empty.' }
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $releaseAssets = @(
+        (New-ReleaseArchive (Join-Path $publishDir "SpectralSketchbook-$releaseTag-win-x64.zip") $windowsFiles)
+        (New-ReleaseArchive (Join-Path $publishDir "SpectralSketchbook-$releaseTag-linux-x64.zip") $linuxFiles)
+    )
 
     [System.IO.File]::WriteAllText($versionPath, "$newVersion`n", [System.Text.Encoding]::ASCII)
     & $gitCommand.Source add -- VERSION

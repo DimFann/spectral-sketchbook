@@ -1,5 +1,13 @@
 param([switch]$Run, [switch]$Publish, [string]$Config = 'Release')
 $ErrorActionPreference = 'Stop'
+if (@('Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel') -notcontains $Config) {
+    throw "Unsupported build configuration '$Config'."
+}
+$wslCommand = $null
+if ($Publish) {
+    $wslCommand = Get-Command wsl.exe -ErrorAction SilentlyContinue
+    if (-not $wslCommand) { throw 'WSL is required for -Publish to build the Linux x64 distributable.' }
+}
 $cmakeCommand = Get-Command cmake -ErrorAction SilentlyContinue
 if ($cmakeCommand) { $cmakeExe = $cmakeCommand.Source }
 else {
@@ -37,6 +45,11 @@ if (Test-Path -LiteralPath $cachePath) {
 }
 & $cmakeExe -S $PSScriptRoot -B "$PSScriptRoot/build"
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
+$platformEntry = Get-Content -LiteralPath $cachePath | Where-Object { $_ -like 'CMAKE_GENERATOR_PLATFORM:INTERNAL=*' } | Select-Object -First 1
+$generatorPlatform = if ($platformEntry) { ($platformEntry -split '=', 2)[1] } else { '' }
+if ($generatorPlatform -and $generatorPlatform -ne 'x64') {
+    throw 'The Windows build must target x64.'
+}
 & $cmakeExe --build "$PSScriptRoot/build" --config $Config --parallel
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 & $cmakeExe --build "$PSScriptRoot/build" --config $Config --target RUN_TESTS
@@ -57,9 +70,24 @@ if ($Publish) {
             }
         }
     }
-    & $cmakeExe --install $buildDir --config $Config --prefix $publishDir
+    $windowsPublishDir = Join-Path $publishDir 'windows-x64'
+    New-Item -ItemType Directory -Path $windowsPublishDir -Force | Out-Null
+    & $cmakeExe --install $buildDir --config $Config --prefix $windowsPublishDir
     if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
-    Write-Host "Published distributable to $publishDir"
+
+    $linuxRepoPath = & $wslCommand.Source --exec wslpath -a $PSScriptRoot
+    if ($LASTEXITCODE -ne 0 -or -not $linuxRepoPath) { throw 'Could not map the repository path into WSL.' }
+    $linuxRepoPath = ($linuxRepoPath | Out-String).Trim()
+    $linuxArchitecture = & $wslCommand.Source --exec uname -m
+    if ($LASTEXITCODE -ne 0 -or $linuxArchitecture.Trim() -ne 'x86_64') {
+        throw 'The default WSL distribution must be x86_64 to publish the Linux x64 build.'
+    }
+    New-Item -ItemType Directory -Path (Join-Path $publishDir 'linux-x64') -Force | Out-Null
+    $quotedLinuxRepoPath = "'" + $linuxRepoPath.Replace("'", "'\''") + "'"
+    $linuxBuildCommand = "set -e; cd $quotedLinuxRepoPath; cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=$Config; cmake --build build-linux --parallel; ctest --test-dir build-linux --output-on-failure; cmake --install build-linux --prefix publish/linux-x64"
+    & $wslCommand.Source --exec bash -lc $linuxBuildCommand
+    if ($LASTEXITCODE -ne 0) { throw 'WSL Linux x64 build, tests, or publishing failed.' }
+    Write-Host "Published Windows x64 and Linux x64 distributables to $publishDir"
 }
 if ($Run) {
     Push-Location $PSScriptRoot
