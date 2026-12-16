@@ -8,6 +8,33 @@ else {
     $cmakeExe = & $pythonCommand.Source -c "import cmake; print(cmake.CMAKE_BIN_DIR + '/cmake.exe')"
     if ($LASTEXITCODE -ne 0) { throw 'Install CMake: python -m pip install cmake' }
 }
+$buildDir = Join-Path $PSScriptRoot 'build'
+$cachePath = Join-Path $buildDir 'CMakeCache.txt'
+if (Test-Path -LiteralPath $cachePath) {
+    $cache = Get-Content -LiteralPath $cachePath
+    $expectedPaths = @{
+        CMAKE_HOME_DIRECTORY = $PSScriptRoot
+        CMAKE_CACHEFILE_DIR = $buildDir
+    }
+    foreach ($key in $expectedPaths.Keys) {
+        $entry = $cache | Where-Object { $_ -like "${key}:INTERNAL=*" } | Select-Object -First 1
+        if (-not $entry) { continue }
+        $cachedPath = [System.IO.Path]::GetFullPath(($entry -split '=', 2)[1]).TrimEnd('\', '/')
+        $expectedPath = [System.IO.Path]::GetFullPath($expectedPaths[$key]).TrimEnd('\', '/')
+        if ($cachedPath -ne $expectedPath) {
+            $backupDir = Join-Path $PSScriptRoot ("build.backup-" + [guid]::NewGuid().ToString('N'))
+            # Only move the build directory and keep its backup inside this repository.
+            foreach ($path in @($buildDir, $backupDir)) {
+                if ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($path)) -ne $PSScriptRoot) {
+                    throw "Build directory is outside the repository: $path"
+                }
+            }
+            Write-Host "Build cache refers to a different location. Preserving old build in $backupDir"
+            Move-Item -LiteralPath $buildDir -Destination $backupDir
+            break
+        }
+    }
+}
 & $cmakeExe -S $PSScriptRoot -B "$PSScriptRoot/build"
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 & $cmakeExe --build "$PSScriptRoot/build" --config $Config --parallel

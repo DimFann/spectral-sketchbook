@@ -27,6 +27,8 @@ From the repository root in PowerShell:
 
 The script configures and builds the Release application, runs the test suite, and starts the app. If CMake is not installed but Python is available, the script can use the Python CMake package; install it with `python -m pip install cmake`.
 
+If the repository has moved or been renamed, the script preserves an outdated build directory as `build.backup-<unique-id>` and configures a fresh `build/`. You can delete the backup after the new build succeeds. The fresh configure downloads dependencies again.
+
 To run the steps separately:
 
 ```powershell
