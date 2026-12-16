@@ -31,6 +31,8 @@ The GUI smoke test needs a desktop session and an audio device (or `SDL_AUDIO_DR
 
 Smoke-test image and audio outputs are diagnostic artifacts, not expected repository files. Build outputs live under `build/`, which is ignored by Git.
 
+`timbre_tests` covers RGB corners and the cyan triangle, actual triangle slope, idempotent/order-independent color compositing, fixed amplitude, erase/preview agreement, undo/redo, growth/trims, waveform harmonic ratios, high-pitch alias rejection, version 2 color persistence, version 1 sine compatibility, and imported audio with colored additions. GUI smoke selects all four waveforms through native pen input, draws and overlays colored strokes, and checks history plus unchanged content when only selecting a color. Inspect `smoke-wave-sine.bmp`, `smoke-wave-saw.bmp`, `smoke-wave-square.bmp`, `smoke-wave-triangle.bmp`, and `smoke-timbre.bmp` for picker, graph, and canvas colors at the minimum window size.
+
 For cursor note labels, inspect `smoke-cursor-note.bmp` (small brush, label beside the tip) and `smoke-resize.bmp` (large brush, label centered in its preview). Labels use white text without a background or border.
 
 GUI smoke also checks that Esc resets vertical zoom to 1x without changing horizontal zoom.

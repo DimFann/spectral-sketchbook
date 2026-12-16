@@ -45,6 +45,7 @@ For DSP tests without downloading the GUI dependencies, configure with `-DSPECTR
 ## More documentation
 
 - [User guide](docs/user-guide.md) — controls, audio workflows, projects, and preferences.
+- [Color and waveform blending](docs/timbre.md) — the RGB picker, cyan triangle mapping, and stored timbres.
 - [Architecture](docs/architecture.md) — design map and implementation notes.
 - [Testing and validation](docs/testing.md) — test commands, coverage, and smoke-test requirements.
 - [Limitations](docs/limitations.md) — current constraints and future extension areas.

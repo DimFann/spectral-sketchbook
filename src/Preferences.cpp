@@ -55,6 +55,9 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         if(key=="draw.radius") number(value,p.drawBrush.radius,.5f,512);
         else if(key=="draw.softness") number(value,p.drawBrush.softness,0,2);
         else if(key=="draw.pressure_opacity") boolean(value,p.drawBrush.pressureOpacity);
+        else if(key=="draw.wave_r") number(value,p.drawBrush.wave.r,0,1);
+        else if(key=="draw.wave_g") number(value,p.drawBrush.wave.g,0,1);
+        else if(key=="draw.wave_b") number(value,p.drawBrush.wave.b,0,1);
         else if(key=="eraser.radius") number(value,p.eraserBrush.radius,.5f,512);
         else if(key=="eraser.softness") number(value,p.eraserBrush.softness,0,2);
         else if(key=="eraser.pressure_opacity") boolean(value,p.eraserBrush.pressureOpacity);
@@ -74,6 +77,8 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="window.position") boolean(value,p.windowPosition);
         else if(key=="window.maximized") boolean(value,p.maximized);
     }
+    float waveTotal=p.drawBrush.wave.r+p.drawBrush.wave.g+p.drawBrush.wave.b;
+    if(waveTotal<=0 || std::abs(waveTotal-1)>.000001f) p.drawBrush.wave=p.drawBrush.wave.normalized();
     PitchViewport view;view.zoom=p.pitchZoom;view.bottom=p.pitchBottom;view.scroll(0);p.pitchBottom=view.bottom;
     return p;
 }
@@ -88,6 +93,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"draw.radius="<<drawBrush.radius<<'\n'
        <<"draw.softness="<<drawBrush.softness<<'\n'
        <<"draw.pressure_opacity="<<drawBrush.pressureOpacity<<'\n'
+       <<"draw.wave_r="<<drawBrush.wave.r<<'\n'<<"draw.wave_g="<<drawBrush.wave.g<<'\n'<<"draw.wave_b="<<drawBrush.wave.b<<'\n'
        <<"eraser.radius="<<eraserBrush.radius<<'\n'
        <<"eraser.softness="<<eraserBrush.softness<<'\n'
        <<"eraser.pressure_opacity="<<eraserBrush.pressureOpacity<<'\n'

@@ -24,6 +24,7 @@ public:
                 size_t count=0;std::unordered_set<const void*> shared;
                 for(const auto& s:past) {
                     count+=s.energy.size()*sizeof(float);
+                    count+=s.timbre.size()*sizeof(WaveMix);
                     if(s.sourcePcm && shared.insert(s.sourcePcm.get()).second) count+=s.sourcePcm->size()*sizeof(float);
                     if(s.reference && shared.insert(s.reference.get()).second) count+=s.reference->energy.size()*sizeof(float);
                 }

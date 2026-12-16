@@ -18,6 +18,7 @@ int main() {
     prefs.eraseTool=true;prefs.volume=.12345678f;prefs.loop=true;prefs.pitchBottom=73.2f;
     prefs.timeZoom=2.75f;prefs.timeStart=1.2f;prefs.pitchZoom=3.25f;prefs.pitchBottom=280;
     prefs.tempo=123.5f;prefs.meter=6;
+    prefs.drawBrush.wave={.25f,.25f,.5f};
     prefs.windowWidth=1600;prefs.windowHeight=1000;prefs.windowX=-1500;prefs.windowY=100;
     prefs.windowPosition=true;prefs.maximized=true;
     std::string error;

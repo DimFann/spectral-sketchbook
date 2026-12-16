@@ -2,6 +2,7 @@
 #include <vector>
 #include <memory>
 #include <cmath>
+#include "WaveMix.h"
 
 namespace drawdaw {
 struct ImportControl;
@@ -23,23 +24,30 @@ struct Spectrogram {
     static constexpr float duration = 2.0f, lowMidi = 36.0f, highMidi = 135.076232f;
     int width=columns, lengthSamples=sampleCount;
     std::vector<float> energy = std::vector<float>(columns * rows, 0.0f);
+    // Empty means the original pure-sine canvas. Otherwise stores RGB densities.
+    std::vector<WaveMix> timbre;
     // Immutable source and baseline are shared by history/worker snapshots.
     std::shared_ptr<const std::vector<float>> sourcePcm;
     std::shared_ptr<const SpectralReference> reference;
     int sourceOffset=0,sourceEnd=0; // Retained source range [offset, end), independent of clip growth.
     float at(int x, int y) const { return x>=0 && x<width?energy[y * width + x]:0.0f; }
     float sample(float column,int row) const;
+    float paintedAt(int x,int row) const {return std::max(0.0f,at(x,row)-(sourcePcm && reference?reference->at(x,row):0));}
+    WaveMix colorAt(int x,int row) const {return x>=0 && x<width?(timbre.empty()?WaveMix{0,0,paintedAt(x,row)}:timbre[size_t(row)*width+x]):WaveMix{0,0,0};}
+    WaveMix blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row) const;
+    WaveMix sampleColor(float column,int row) const;
+    void enableColor();
     float seconds() const {return float(lengthSamples)/sampleRate;}
     void resizeWidth(int count);
     void truncateBefore(int sample);
     void truncateAfter(int sample);
-    bool operator==(const Spectrogram&) const = default;
+    bool operator==(const Spectrogram&) const;
     static double frequency(double row);
     // Coordinates and radius are in screen pixels, giving a round brush at any size.
     void stamp(float x, float y, float width, float height, float radius,
                float softness, float pressure, bool erase,
                float bottomRow=0, float topRow=rows-1,
-               float timeStart=0,float timeSpan=2);
+               float timeStart=0,float timeSpan=2,WaveMix paint={});
     void clear();
 };
 std::vector<float> synthesize(const Spectrogram& image,ImportControl* control=nullptr);

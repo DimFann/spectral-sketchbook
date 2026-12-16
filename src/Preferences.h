@@ -1,11 +1,13 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include "WaveMix.h"
 
 namespace drawdaw {
 struct Brush {
     float radius=14, softness=0.65f;
     bool erase=false, pressureOpacity=true;
+    WaveMix wave;
     float opacity(float pressure) const {return pressureOpacity?pressure:1.0f;}
     float hardness() const {return 1-softness*.5f;}
     void setHardness(float value);
