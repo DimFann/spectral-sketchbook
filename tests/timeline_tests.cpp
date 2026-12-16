@@ -17,6 +17,8 @@ int main() {
     view.setZoom(.5f);check(view.span()==4 && view.timeAt(.5f)==11,"Left-side zoom must compress time while preserving view center");
     check(std::abs(view.normalizedX(view.timeAt(.37f))-.37f)<.00001f,"Zoomed time mapping must round-trip");
     view.setZoom(1);check(view.start==10 && view.span()==2,"1x reset must restore the original scale around the same center");
+    float anchor=view.timeAt(.23f);view.setZoom(2,.23f);
+    check(std::abs(view.timeAt(.23f)-anchor)<.00001f,"Gesture zoom must preserve time under the pointer");
     view.setZoom(100);check(view.zoom==8,"Horizontal zoom must clamp at 8x");
     view.start=0;view.setZoom(.01f);check(view.zoom==.125f && view.start==0,"Zooming out at the timeline start must not reveal negative time");
     Spectrogram image;image.energy[132*image.width+10]=.5f;

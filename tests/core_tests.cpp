@@ -35,6 +35,15 @@ int main() {
     view.pan(100,400);check(view.bottom==84,"Drag must pan with the canvas");
     view.scroll(10000);check(view.top()==Spectrogram::rows-1,"Scroll must reach the 20 kHz endpoint");
     view.scroll(-10000);check(view.bottom==0,"Scroll must clamp to the bottom");
+    view.setZoom(2,.25f);
+    check(view.span()==144 && view.rowAt(.25f)==216,"Pitch zoom must preserve the row under its anchor");
+    check(std::abs(view.normalizedY(220)-view.normalizedY(216))*400>11,"Zoom must spread note lines with the canvas");
+    check(std::abs(view.normalizedY(view.rowAt(.37f))-.37f)<1e-6,"Zoomed pitch mapping must round-trip");
+    view.pan(100,400);check(view.bottom==144,"Pitch pan distance must follow the zoomed span");
+    view.scroll(10000);check(view.top()==Spectrogram::rows-1,"Zoomed pitch view must reach 20 kHz");
+    view.setZoom(.01f);check(view.bottom==0 && view.top()==Spectrogram::rows-1,"Zoom out must stop at the full pitch range");
+    view.setZoom(100);check(view.zoom==8,"Pitch magnification must clamp at 8x");
+    view.reset();check(view.bottom==0 && view.zoom==1 && view.top()==288,"Center must restore the original pitch scale");
     Spectrogram image;
     auto silence=synthesize(image);check(silence.size()==88200,"Two seconds at 44.1 kHz");check(rms(silence)==0,"Blank canvas must be silent");
     for(int x=0;x<Spectrogram::columns;++x) image.energy[132*Spectrogram::columns+x]=1;

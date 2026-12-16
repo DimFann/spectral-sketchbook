@@ -60,7 +60,8 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="active_eraser") boolean(value,p.eraseTool);
         else if(key=="volume") number(value,p.volume,0,1);
         else if(key=="loop") boolean(value,p.loop);
-        else if(key=="pitch_bottom") number(value,p.pitchBottom,0,PitchViewport::maxBottom);
+        else if(key=="pitch_bottom") number(value,p.pitchBottom,0,Spectrogram::rows-1);
+        else if(key=="pitch_zoom") number(value,p.pitchZoom,PitchViewport::minZoom,PitchViewport::maxZoom);
         else if(key=="time_start") number(value,p.timeStart,0,TimeViewport::maxStart);
         else if(key=="time_zoom") number(value,p.timeZoom,TimeViewport::minZoom,TimeViewport::maxZoom);
         else if(key=="window.width") integer(value,p.windowWidth,1024,16384);
@@ -70,6 +71,7 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="window.position") boolean(value,p.windowPosition);
         else if(key=="window.maximized") boolean(value,p.maximized);
     }
+    PitchViewport view;view.zoom=p.pitchZoom;view.bottom=p.pitchBottom;view.scroll(0);p.pitchBottom=view.bottom;
     return p;
 }
 bool Preferences::save(const std::filesystem::path& path,std::string& error) const {
@@ -88,6 +90,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"eraser.pressure_opacity="<<eraserBrush.pressureOpacity<<'\n'
        <<"active_eraser="<<eraseTool<<'\n'
        <<"volume="<<volume<<'\n'<<"loop="<<loop<<'\n'<<"pitch_bottom="<<pitchBottom<<'\n'
+       <<"pitch_zoom="<<pitchZoom<<'\n'
        <<"time_start="<<timeStart<<'\n'
        <<"time_zoom="<<timeZoom<<'\n'
        <<"window.width="<<windowWidth<<'\n'<<"window.height="<<windowHeight<<'\n'

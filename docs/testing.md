@@ -25,7 +25,14 @@ The GUI smoke test needs a desktop session and an audio device (or `SDL_AUDIO_DR
 - `fidelity_tests` checks exact untouched mono PCM (including impulses and sub-C2 bass), selective erasing, unchanged distant samples, additive painting, exact sample trims, Undo, Clear, and cooperative cancellation of edited-source rendering. Pristine source-copy rendering is intentionally fast; tests do not assume that stage remains active long enough to poll externally. History's memory accounting includes shared source and baseline buffers once per unique allocation.
 - Trim/regrowth regressions cover tail trims, head trims, sequential trims, complete deletion by either trim command, Undo/Redo, and retained spectral eraser edits. They extend a trimmed import by painting a new tone, then compare the entire appended region against the same paint over silent source PCM; deleted imported samples and filtered-source ringing must not reappear.
 - Horizontal zoom checks cover the original default, zoom direction, anchored midpoint, time-coordinate round trips, range clamps, and preference round trips. GUI smoke uses native pen events to drag the zoom slider and activate 1x reset, verifies canvas data/playback do not change, and writes `smoke-zoom.bmp`.
+- Canvas zoom checks cover anchored pitch/time transforms, note spacing, zoom-aware pitch panning and bounds, preference round trips, and preference key order. GUI smoke exercises Ctrl+Space tap, mouse zoom in/out, key release during a drag, pen zoom, focus-loss cleanup, and the Canvas zoom slider; it verifies unchanged canvas/audio playback and writes `smoke-canvas-zoom.bmp`.
 - Content-end tests erase a playing clip's tail without changing its allocated length, verify Loop wraps at the shortened audible end, check master-volume independence, and stop safely on empty content. Brush tests cover sub-visible result deletion.
 - `project_tests` checks blank/source-backed round trips, exact rendered sound, persisted source trim bounds, Unicode paths, failed/atomic saves, malformed files, and cancellation. GUI smoke verifies unsaved-prompt cancellation, Ctrl+S overwrite, New, and Open. Native dialog tests also cover project save/open.
 
 Smoke-test image and audio outputs are diagnostic artifacts, not expected repository files. Build outputs live under `build/`, which is ignored by Git.
+
+For cursor note labels, inspect `smoke-cursor-note.bmp` (small brush, label beside the tip) and `smoke-resize.bmp` (large brush, label centered in its preview). Labels use white text without a background or border.
+
+GUI smoke also checks that Esc resets vertical zoom to 1x without changing horizontal zoom.
+
+Shift note-lock smoke checks compare mouse and pen draw/erase gestures with vertical drift against perfectly horizontal strokes at normal and scrolled/zoomed pitch scales. They check hover snapping, releasing Shift mid-stroke, and focus-loss cleanup. `smoke-note-snap.bmp` shows the locked cursor and note label.
