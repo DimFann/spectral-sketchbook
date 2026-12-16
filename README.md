@@ -5,6 +5,8 @@ Spectral Sketchbook is a desktop audio instrument for drawing and editing sound 
 * Current goals are prototyping, nailing sample creation feel/output.
 * Follow-up may include layer and track features for organizing produced samples into longer tracks.
 
+Development of this project is AI assisted.
+
 ## Repository contents
 
 - `src/` — the C++ application, audio engine, spectral processing, and project/preferences I/O.
