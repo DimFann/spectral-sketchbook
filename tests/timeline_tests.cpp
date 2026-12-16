@@ -3,6 +3,7 @@
 #include "MusicalGrid.h"
 #include "EditHistory.h"
 #include "SpectralImport.h"
+#include "BrushRaster.h"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -62,6 +63,21 @@ int main() {
     check(history.redo(image) && image==extended,"Redo must restore the longer clip");
     image.truncateBefore(image.lengthSamples);check(image.lengthSamples==0 && synthesize(image).empty(),"Truncating the whole clip must produce an empty clip");
     for(float v:image.energy) check(v==0,"Empty clip must not retain hidden energy");
+    Spectrogram batched,exact;
+    int allocations=0,previousWidth=batched.width;
+    for(int x=0;x<200;++x) {
+        BrushRaster raster(float(x),150,700,320,12,.5f,1,0,288,4,2);
+        if(raster.x1>=exact.width) exact.resizeWidth(raster.x1+1);
+        batched.stamp(float(x),150,700,320,12,.5f,1,false,0,288,4,2,{1,0,0});
+        exact.stamp(float(x),150,700,320,12,.5f,1,false,0,288,4,2,{1,0,0});
+        if(batched.width!=previousWidth) {++allocations;previousWidth=batched.width;}
+    }
+    check(allocations<=2 && batched.width-exact.width<192,"Incremental growth must reserve at most one block of empty columns");
+    check(batched.lengthSamples==exact.lengthSamples,"Reserved columns must not extend playback duration");
+    for(int row=0;row<Spectrogram::rows;++row) for(int x=0;x<batched.width;++x)
+        check(batched.at(x,row)==exact.at(x,row) && batched.colorAt(x,row)==exact.colorAt(x,row),
+              "Reserved columns must preserve the same painted energy and color");
+    check(synthesize(batched)==synthesize(exact),"Reserved columns must not change rendered audio");
     std::vector<float> source(22050);
     for(size_t i=0;i<source.size();++i) source[i]=.02f*std::sin(2*std::numbers::pi*440*i/44100);
     auto imported=analyzeAudio(source);check(imported.lengthSamples==int(source.size()),"Import analysis must preserve the exact sample count");

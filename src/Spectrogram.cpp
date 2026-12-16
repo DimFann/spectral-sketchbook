@@ -6,6 +6,7 @@
 #include "WaveOscillator.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace drawdaw {
@@ -101,7 +102,12 @@ void Spectrogram::truncateBefore(int cut) {
 void Spectrogram::stamp(float x, float y, float w, float h, float r, float soft, float p, bool erase, float bottomRow, float topRow,float timeStart,float timeSpan,WaveMix paint) {
     BrushRaster raster(x,y,w,h,r,soft,p,bottomRow,topRow,timeStart,timeSpan);
     if(!erase && raster.pressure<minimumEnergy) return;
-    if(!erase && raster.pressure>0 && raster.x1>=width) resizeWidth(raster.x1+1);
+    if(!erase && raster.pressure>0 && raster.x1>=width) {
+        constexpr int block=192;
+        auto required=static_cast<long long>(raster.x1)+1;
+        auto grown=((required+block-1)/block)*block;
+        resizeWidth(int(std::min(grown,static_cast<long long>(std::numeric_limits<int>::max()))));
+    }
     raster.x1=std::min(raster.x1,width-1);
     if(!erase && (paint.r>0 || paint.g>0)) enableColor();
     raster.visit([&](int col,int row,float opacity) {

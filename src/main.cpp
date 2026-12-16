@@ -2,6 +2,7 @@
 #include "EditHistory.h"
 #include "PitchViewport.h"
 #include "PenUiBridge.h"
+#include "PenHistory.h"
 #include "Preferences.h"
 #include "TimeViewport.h"
 #include "MusicalGrid.h"
@@ -10,6 +11,7 @@
 #include "BrushGesture.h"
 #include "BrushShape.h"
 #include "BrushPreview.h"
+#include "CanvasSampling.h"
 #include "ProjectIO.h"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -64,6 +66,7 @@ struct PointerInput {
     float x=0,y=0,pressure=0,lastX=0,lastY=0,lastPressure=0;
     bool pen=false,down=false,stroke=false,modified=false,captured=false;
     SDL_PenID activePen=0;
+    Uint32 pendingNativePen=0,activeNativePen=0;
     bool spaceHeld=false,spaceDragged=false,panning=false,zooming=false;
     bool noteLocked=false;
     float lockedRow=0;
@@ -122,7 +125,7 @@ struct PointerInput {
             activePen=e.pproximity.which; pen=true; pressure=0; break;
         case SDL_EVENT_PEN_PROXIMITY_OUT:
             if(e.pproximity.which!=activePen) break;
-            down=false;release=true;pen=false;activePen=0;pressure=0;break;
+            down=false;release=true;pen=false;activePen=0;activeNativePen=0;pressure=0;break;
         case SDL_EVENT_PEN_AXIS:
             if(activePen && activePen!=e.paxis.which) break;
             pen=true;activePen=e.paxis.which;x=e.paxis.x;y=e.paxis.y;
@@ -130,9 +133,14 @@ struct PointerInput {
             break;
         case SDL_EVENT_PEN_DOWN:
         case SDL_EVENT_PEN_UP:
-            if(activePen && activePen!=e.ptouch.which) break;
+            if(activePen && activePen!=e.ptouch.which) {
+                if(e.type==SDL_EVENT_PEN_DOWN) pendingNativePen=0;
+                break;
+            }
             pen=true;activePen=e.ptouch.which;x=e.ptouch.x;y=e.ptouch.y;
-            down=e.type==SDL_EVENT_PEN_DOWN;captured=down && area.contains(x,y);move=down;release=!down;break;
+            down=e.type==SDL_EVENT_PEN_DOWN;
+            if(down) {activeNativePen=pendingNativePen;pendingNativePen=0;} else activeNativePen=0;
+            captured=down && area.contains(x,y);move=down;release=!down;break;
         case SDL_EVENT_PEN_MOTION:
             if(activePen && activePen!=e.pmotion.which) break;
             pen=true;activePen=e.pmotion.which;x=e.pmotion.x;y=e.pmotion.y;move=true;break;
@@ -145,7 +153,7 @@ struct PointerInput {
             x=e.button.x;y=e.button.y;pressure=1;
             down=e.type==SDL_EVENT_MOUSE_BUTTON_DOWN;captured=down && area.contains(x,y);move=down;release=!down;break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
-            down=false;release=true;pen=false;activePen=0;spaceHeld=false;modifiers=SDL_KMOD_NONE;break;
+            down=false;release=true;pen=false;activePen=0;activeNativePen=0;pendingNativePen=0;spaceHeld=false;modifiers=SDL_KMOD_NONE;break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             modifiers=e.key.mod;
@@ -184,6 +192,24 @@ struct PointerInput {
         else if(move && panning && down) {view.pan(y-lastPanY,area.h());time.pan(x-lastPanX,area.w());lastPanX=x;lastPanY=y;}
         else if(move) paint(image,area,brush);
         if(release) finish(audio,image);
+    }
+    void historySamples(const std::vector<PenHistory::Sample>& samples,Spectrogram& image,const Rect& area,Brush& brush,AudioEngine& audio) {
+        if(!activePen || !down) return;
+        for(const auto& sample:samples) {
+            SDL_Event e{};
+            if(sample.hasPressure) {
+                e.type=SDL_EVENT_PEN_AXIS;e.paxis.which=activePen;e.paxis.axis=SDL_PEN_AXIS_PRESSURE;
+                e.paxis.x=sample.x;e.paxis.y=sample.y;e.paxis.value=sample.pressure;
+            } else {
+                e.type=SDL_EVENT_PEN_MOTION;e.pmotion.which=activePen;e.pmotion.x=sample.x;e.pmotion.y=sample.y;
+            }
+            event(e,image,area,brush,audio);
+        }
+    }
+    void historyPacket(const PenHistory::Packet& packet,bool enabled,Spectrogram& image,const Rect& area,Brush& brush,AudioEngine& audio) {
+        if(packet.down) pendingNativePen=packet.pointer;
+        else if(enabled && packet.pointer==activeNativePen && activeNativePen)
+            historySamples(packet.samples,image,area,brush,audio);
     }
 };
 ImU32 canvasColor(float v,WaveMix mix,float baseline=0) {
@@ -328,7 +354,7 @@ int run(bool smoke) {
     MusicalGrid musicalGrid;musicalGrid.tempo=savedPreferences.tempo;musicalGrid.meter=savedPreferences.meter;
     float tempoDraft=musicalGrid.tempo;
     auto activeBrush=[&]() -> Brush& {return eraseTool?eraserBrush:drawBrush;};
-    PointerInput pointer;PenUiBridge penUi;Rect canvas;
+    PointerInput pointer;PenUiBridge penUi;PenHistory penHistory(window);Rect canvas;
     pointer.view.bottom=savedPreferences.pitchBottom;
     pointer.view.zoom=savedPreferences.pitchZoom;
     pointer.time.start=savedPreferences.timeStart;
@@ -477,6 +503,12 @@ int run(bool smoke) {
         }
     };
     auto dispatch=[&](const SDL_Event& e) {
+        PenHistory::Packet penPacket;
+        if(penHistory.take(e,penPacket)) {
+            pointer.historyPacket(penPacket,!importJob.valid() && pendingAction==DocumentAction::None && !picker.busy(),
+                                  image,canvas,activeBrush(),audio);
+            return;
+        }
         if(e.type>=SDL_EVENT_DROP_FILE && e.type<=SDL_EVENT_DROP_POSITION) {
             if(importJob.valid() || pendingAction!=DocumentAction::None || picker.busy()) {if(e.type==SDL_EVENT_DROP_COMPLETE) draggingFile=false;return;}
             if(e.drop.windowID && e.drop.windowID!=SDL_GetWindowID(window)) return;
@@ -500,6 +532,20 @@ int run(bool smoke) {
     };
     while(running) {
         if(smoke && frames==1) {
+            {
+                PointerInput input;Spectrogram curved;Brush tool;tool.radius=3;tool.softness=0;
+                Rect area{{0,0},{383,288}};
+                SDL_Event down{};down.type=SDL_EVENT_PEN_DOWN;down.ptouch.which=999;
+                down.ptouch.x=40;down.ptouch.y=200;input.pressure=.5f;
+                input.historyPacket({42,true,{}},true,curved,area,tool,audio);
+                input.event(down,curved,area,tool,audio);
+                input.historyPacket({43,false,{{120,70,.9f,true}}},true,curved,area,tool,audio);
+                if(input.x!=40 || input.y!=200) {SDL_Log("Foreign pen history was not ignored");result=3;running=false;}
+                input.historyPacket({42,false,{{120,70,.7f,true},{200,200,.4f,true},{210,190,0,false}}},true,curved,area,tool,audio);
+                if(curved.at(120,218)<.69f || curved.at(120,88)>0 || input.x!=210 || std::abs(input.pressure-.4f)>.001f) {
+                    SDL_Log("Coalesced pen history routing failed");result=3;running=false;
+                }
+            }
             // Exercise the real input router with synthetic native pen events.
             SDL_Event test{};
             test.type=SDL_EVENT_PEN_AXIS;test.paxis.which=1;test.paxis.axis=SDL_PEN_AXIS_PRESSURE;
@@ -1153,32 +1199,18 @@ int run(bool smoke) {
             cursorPreview.update(image,stampTip.x-canvas.min.x,stampTip.y-canvas.min.y,w,h,
                                  brush,inputPressure,view.bottom,view.top(),pointer.time.start,pointer.time.span());
         }
-        for(int y=0;y<Spectrogram::rows;++y) for(int x=0;x<Spectrogram::columns;++x) {
-            float column=pointer.time.timeAt(float(x)/(Spectrogram::columns-1))*Spectrogram::columnsPerSecond;
+        std::vector<CanvasColumn> columns;columns.reserve(Spectrogram::columns);
+        for(int x=0;x<Spectrogram::columns;++x) columns.emplace_back(pointer.time.start,pointer.time.span(),x);
+        for(int y=0;y<Spectrogram::rows;++y) {
             int row=Spectrogram::rows-1-y;
-            auto sample=[&](float col) {return showStamp?cursorPreview.sample(col,row):image.sample(col,row);};
-            float energy=sample(column);
-            WaveMix density=showStamp?cursorPreview.sampleColor(column,row):image.sampleColor(column,row);
-            float displayedColumn=column;
-            auto includePeak=[&](float col) {
-                float value=sample(col);
-                if(value>energy) {
-                    energy=value;displayedColumn=col;
-                    density=showStamp?cursorPreview.sampleColor(col,row):image.sampleColor(col,row);
-                }
-            };
-            // Preserve narrow marks when several stored columns fit in a display texel.
-            float footprint=pointer.time.span()*Spectrogram::columnsPerSecond/(Spectrogram::columns-1);
-            if(footprint>1) {
-                float left=std::max(pointer.time.start*Spectrogram::columnsPerSecond,column-footprint*.5f);
-                float right=std::min(pointer.time.timeAt(1)*Spectrogram::columnsPerSecond,column+footprint*.5f);
-                includePeak(left);includePeak(right);
-                for(int col=int(std::ceil(left));col<=int(std::floor(right));++col) includePeak(float(col));
+            const BrushPreview* rowPreview=showStamp && cursorPreview.affectsRow(row)?&cursorPreview:nullptr;
+            for(int x=0;x<Spectrogram::columns;++x) {
+                auto pixel=sampleCanvas(image,rowPreview,row,columns[x]);
+                float baseline=image.sourcePcm && image.reference?image.reference->sample(pixel.column,row):0;
+                ImU32 c=canvasColor(pixel.energy,pixel.density,baseline);
+                int p=(y*Spectrogram::columns+x)*4;
+                pixels[p]=c&255;pixels[p+1]=(c>>8)&255;pixels[p+2]=(c>>16)&255;pixels[p+3]=255;
             }
-            float baseline=image.sourcePcm && image.reference?image.reference->sample(displayedColumn,row):0;
-            ImU32 c=canvasColor(energy,density,baseline);
-            int p=(y*Spectrogram::columns+x)*4;
-            pixels[p]=c&255;pixels[p+1]=(c>>8)&255;pixels[p+2]=(c>>16)&255;pixels[p+3]=255;
         }
         SDL_UpdateTexture(texture,nullptr,pixels.data(),Spectrogram::columns*4);
         dl->AddImage((ImTextureID)(intptr_t)texture,canvas.min,canvas.max,

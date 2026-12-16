@@ -1,5 +1,6 @@
 #include "Spectrogram.h"
 #include "BrushPreview.h"
+#include "CanvasSampling.h"
 #include "EditHistory.h"
 #include "ProjectIO.h"
 #include "SpectralImport.h"
@@ -73,6 +74,35 @@ int main() {
         for(int row=185;row<225;++row) for(float column=165;column<195;column+=.5f)
             check(near(preview.sample(column,row),actual.sample(column,row)) && sameColor(preview.sampleColor(column,row),actual.sampleColor(column,row)),
                   "Preview must predict both amplitude and color for drawing and erasing");
+    }
+    for(bool erase:{false,true}) {
+        brush.erase=erase;preview.update(canvas,180,190,383,397,brush,.7f,0,397,0,16);
+        auto actual=canvas;actual.stamp(180,190,383,397,12,.5f,.7f,erase,0,397,0,16,red);
+        for(int row:{194,207,220}) for(float column=0;column<1800;column+=.5f)
+            check(near(preview.sample(column,row),actual.sample(column,row)) && sameColor(preview.sampleColor(column,row),actual.sampleColor(column,row)),
+                  "Zoomed-out preview must preserve unstamped cells and interpolate across stamp boundaries");
+    }
+    for(float span:{.25f,2.0f,16.0f}) for(float start:{0.0f,.137f,3.0f}) {
+        preview.update(canvas,180,190,383,397,brush,.7f,0,397,start,span);
+        for(bool withPreview:{false,true}) for(int row:{0,190,207,220,397}) for(int x=0;x<Spectrogram::columns;++x) {
+            CanvasColumn column(start,span,x);
+            auto sample=[&](float col) {return withPreview?preview.sample(col,row):canvas.sample(col,row);};
+            float best=column.center,energy=sample(best);
+            auto include=[&](float col) {float value=sample(col);if(value>energy) {energy=value;best=col;}};
+            if(column.compressed) {
+                include(column.left);include(column.right);
+                for(int col=column.first;col<=column.last;++col) include(float(col));
+            }
+            auto color=withPreview?preview.sampleColor(best,row):canvas.sampleColor(best,row);
+            auto actual=sampleCanvas(canvas,withPreview?&preview:nullptr,row,column);
+            check(actual.energy==energy && actual.column==best && sameColor(actual.density,color),
+                  "Optimized canvas sampling must preserve peaks and their colors");
+            if(withPreview && !preview.affectsRow(row)) {
+                auto unchanged=sampleCanvas(canvas,nullptr,row,column);
+                check(unchanged.energy==actual.energy && unchanged.column==actual.column && sameColor(unchanged.density,actual.density),
+                      "Rows outside the preview must use unchanged canvas sampling");
+            }
+        }
     }
     auto expanded=canvas;expanded.resizeWidth(800);
     check(expanded.colorAt(180,207)==canvas.colorAt(180,207) && expanded.colorAt(700,207)==WaveMix{0,0,0},

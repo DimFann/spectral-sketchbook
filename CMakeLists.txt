@@ -72,7 +72,7 @@ add_library(imgui_backend STATIC
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
 target_include_directories(imgui_backend PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui_backend PUBLIC SDL3::SDL3)
-add_executable(spectral_sketchbook src/main.cpp src/AudioEngine.cpp src/PenUiBridge.cpp src/AudioFiles.cpp)
+add_executable(spectral_sketchbook src/main.cpp src/AudioEngine.cpp src/PenUiBridge.cpp src/PenHistory.cpp src/AudioFiles.cpp)
 set_target_properties(spectral_sketchbook PROPERTIES OUTPUT_NAME "SpectralSketchbook")
 target_link_libraries(spectral_sketchbook PRIVATE draw_core imgui_backend)
 if(WIN32)
