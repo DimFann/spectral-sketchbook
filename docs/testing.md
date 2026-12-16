@@ -1,0 +1,31 @@
+# Testing and validation
+
+## Build and run tests
+
+Follow the build instructions in the [README](../README.md). To run the GUI smoke test from the build directory:
+
+```powershell
+Push-Location build
+.\Release\SpectralSketchbook.exe --smoke-test
+Pop-Location
+```
+
+The GUI smoke test needs a desktop session and an audio device (or `SDL_AUDIO_DRIVER=dummy`). It writes screenshot/audio artifacts into the build directory and exits. On a Windows desktop, run `.\Release\file_tests.exe --dialogs` from the build directory to open and automatically cancel the native WAV save, MP3 save, and audio open dialogs without writing user files.
+
+## Coverage
+
+- The GUI smoke test opens the actual SDL/ImGui app and checks pressure drawing, B/E, independent tool settings, undo/redo, native pen checkbox taps, pen slider drags, the Center button, mouse/pen panning, wheel scrolling to 20 kHz, audio publication before stroke release, and pen volume adjustment during playback. It writes `smoke.bmp`, `smoke-high.bmp`, and `smoke.wav`. Core tests cover pitch/view mappings and a synthesized 20 kHz tone.
+- `audio_tests` uses SDL's dummy audio driver to check continuous render publication, playback during editing, gain changes, loop, and pause. These check software routing; they do not certify a physical tablet's driver or confirm audible output on speakers.
+- `timeline_tests` verifies horizontal growth, duration, trim semantics, undo/redo of dimensions, empty clips, and analyzed A4 pitch. `audio_tests` also checks stopping at the end of a clip longer than two seconds and safe playback after shortening/emptying it.
+- `file_tests` covers Unicode WAV destinations, native WAV import, decoding errors, and MP3 encode/decode when FFmpeg is installed. On Windows, `file_tests.exe --dialogs` exercises native file pickers.
+- Brush tests cover exact drag-distance diameter mapping, the 1/1024 px bounds, all four hardness directions, hardness clamping, and the softer feather. GUI smoke also exercises native pen Ctrl+Alt/Alt gestures and verifies they leave canvas data unchanged; it writes `smoke-resize.bmp` and `smoke-hardness.bmp` for preview inspection. The preference file retains internal radius/softness fields for compatibility with earlier versions; existing settings keep their original shape, while larger sizes and the extra softness range now persist too.
+- Preview tests compare sampled predictions against independently stamped canvas copies across drawing/erasing, tiny to maximum brushes, hardness, pressure enabled/disabled, fractional scroll positions, canvas edges, and growth beyond the current clip. They also verify prediction leaves the source canvas and duration unchanged.
+- The GUI smoke test sends an SDL drop batch containing an unsupported file, a valid WAV, and an additional file; it verifies background import and Undo restores the original canvas and duration. SDL drop paths are copied before the event expires and routed to the same `startImport` handler used by the picker. File tests check supported/unsupported and mixed-case extensions.
+- Cancellation tests cover import analysis, edited-source rendering, and MP3 decoding, check prompt cleanup and absence of partial results, and verify full progress/ready PCM on success. The GUI smoke test attempts blocked canvas and undo input during a longer import, clicks the modal Cancel button with native pen events, and verifies the original canvas/tool state and playback are restored. It writes `smoke-import.bmp` for visual inspection. Audio tests also ensure an obsolete editor render cannot overwrite newly installed imported PCM.
+- `fidelity_tests` checks exact untouched mono PCM (including impulses and sub-C2 bass), selective erasing, unchanged distant samples, additive painting, exact sample trims, Undo, Clear, and cooperative cancellation of edited-source rendering. Pristine source-copy rendering is intentionally fast; tests do not assume that stage remains active long enough to poll externally. History's memory accounting includes shared source and baseline buffers once per unique allocation.
+- Trim/regrowth regressions cover tail trims, head trims, sequential trims, complete deletion by either trim command, Undo/Redo, and retained spectral eraser edits. They extend a trimmed import by painting a new tone, then compare the entire appended region against the same paint over silent source PCM; deleted imported samples and filtered-source ringing must not reappear.
+- Horizontal zoom checks cover the original default, zoom direction, anchored midpoint, time-coordinate round trips, range clamps, and preference round trips. GUI smoke uses native pen events to drag the zoom slider and activate 1x reset, verifies canvas data/playback do not change, and writes `smoke-zoom.bmp`.
+- Content-end tests erase a playing clip's tail without changing its allocated length, verify Loop wraps at the shortened audible end, check master-volume independence, and stop safely on empty content. Brush tests cover sub-visible result deletion.
+- `project_tests` checks blank/source-backed round trips, exact rendered sound, persisted source trim bounds, Unicode paths, failed/atomic saves, malformed files, and cancellation. GUI smoke verifies unsaved-prompt cancellation, Ctrl+S overwrite, New, and Open. Native dialog tests also cover project save/open.
+
+Smoke-test image and audio outputs are diagnostic artifacts, not expected repository files. Build outputs live under `build/`, which is ignored by Git.

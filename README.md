@@ -1,143 +1,44 @@
-# Spectral Sketchbook prototype
+# Spectral Sketchbook
 
-A C++20 desktop spectral painting instrument built with SDL3 and Dear ImGui. Everything for this prototype lives in `demo/`. The canvas starts empty: draw, release the stroke, then press **Play** or **Space**.
+Spectral Sketchbook is a desktop audio instrument for drawing and editing sound on a time-versus-pitch canvas. Its goal is to make sound design visual: draw tones from scratch or import audio and paint spectral changes while preserving the original recording where it is unchanged.
 
-## Build and run on Windows
+## Repository contents
 
-Requires Visual Studio 2022 or newer with **Desktop development with C++**, a Windows SDK, Git, and CMake 3.24+. The first configure needs internet access. SDL 3.2.18 and Dear ImGui 1.91.9b are fetched at pinned commits and linked statically; no SDL DLL installation is necessary.
+- `src/` — the C++ application, audio engine, spectral processing, and project/preferences I/O.
+- `tests/` — core, audio, import, project, and GUI-related tests.
+- `test_samples/` — audio fixtures used by tests.
+- `build.ps1` and `CMakeLists.txt` — Windows build helper and CMake project.
+- `docs/project-format.md` — the `.ssk` project file format.
 
-From the project root in PowerShell:
+## Platform
 
-```powershell
-# Only if CMake is missing:
-python -m pip install cmake
-./demo/build.ps1 -Run
-```
+The supported desktop target is Windows, built with C++20. The application uses SDL3 and Dear ImGui, fetched at pinned revisions during CMake configuration. Building requires Visual Studio 2022 or newer with **Desktop development with C++**, a Windows SDK, Git, and CMake 3.24 or newer. The first configure requires internet access. Windows Ink pen input is supported; FFmpeg on `PATH` is optional and required only for MP3 import/export.
 
-Or use CMake directly:
+## Build, test, and run
 
-```powershell
-cmake -S demo -B demo/build
-cmake --build demo/build --config Release --parallel
-ctest --test-dir demo/build -C Release --output-on-failure
-./demo/build/Release/SpectralSketchbook.exe
-```
-
-The built executable is `demo/build/Release/SpectralSketchbook.exe`. For a DSP-only build without fetching SDL or ImGui, configure a separate directory with `-DSPECTRAL_SKETCHBOOK_CORE_ONLY=ON`.
-
-## Controls and audio format
-
-- Draw with the left mouse button or a Windows Ink pen. Mouse pressure is 100%; pen pressure is used directly from 0 to 1. A pressure readout identifies the active input source.
-- **Brush size / Eraser size** sets diameter from **1 to 1024 px**. **Hardness** controls the edge falloff from 0 to 100%. The swatch previews the falloff (large brushes are scaled to fit). The cursor shows the predicted stamp with a thin size outline. Minimum hardness gives a softer center-weighted feather than the previous Softness slider allowed.
-- The cursor preview predicts the actual grid values after a stamp, including hardness, pressure, canvas clipping, time/pitch scroll, and max/min compositing with existing marks. Erasing previews the resulting removal. Hover and adjustment gestures use full pressure; contact while painting uses measured pen pressure unless pressure opacity is disabled. Ctrl+Alt resizing and Alt hardness adjustment update the same prediction live. Preview changes only a temporary visible-window buffer and never changes the drawing, clip duration, audio, or history.
-- Hold **Ctrl+Alt**, touch the pen to the canvas (or press the left mouse button), and drag to resize the active tool. Size is the distance from contact origin to current pointer: a 10 px drag gives a 10 px diameter. A live circle uses the origin-to-pointer segment as its diameter; beyond 1024 px, the colored diameter segment and circle cap at 1024 while a thin line still reaches the pointer.
-- Hold **Alt** alone and drag to adjust hardness. Right/up increases it; left/down decreases it. Horizontal and vertical changes combine, with 200 px corresponding to a full hardness range. Settings clamp at 0 and 100%. Adjustment gestures do not paint, erase, or add canvas undo entries. Release the pen/mouse or modifiers to finish; lift and press again before drawing. A gesture started during a stroke commits that stroke first.
-- **E** activates the eraser; **B** activates drawing. Each tool remembers its own size, hardness, and pressure option. Sliders and gestures edit the active tool; **Erase [E]** also switches tools. **Clear** empties the canvas.
-- **Pressure controls opacity (volume)** is enabled by default and remembered independently for drawing and erasing. When enabled, pen pressure controls painted amplitude or eraser strength. When disabled, the active tool uses full strength regardless of pen pressure; softness still applies. The swatch and tip previews follow this setting. The pressure readout always shows the actual input pressure.
-- **Ctrl+Z** undoes and **Ctrl+Y** redoes draw/erase strokes, Clear, import, and truncation. History keeps up to 64 edits with a 128 MiB budget (at least one edit). New edits discard redo; unchanged strokes do not. Undo/redo regenerates audio and restores clip dimensions/duration. Tool switches and undo/redo finish an active stroke; lift and press again to start the next one. Shortcuts are suspended while typing in a text/numeric field.
-- The canvas starts with a two-second clip and a two-second view at **1x**. The **Horizontal zoom** slider sits below the ruler: its center is the original 1x scale, left compresses timing (down to 0.125x / 16 seconds visible), and right spreads timing (up to 8x / 0.25 seconds visible). **1x** resets the scale. Zoom keeps the visible midpoint anchored where possible and is saved between sessions. It changes only the view, not sound speed, clip duration, or stored data.
-- **Shift+wheel**, horizontal wheel, **Earlier/Later**, the time-view slider, and horizontal **Space-drag** navigate time; their step/distance scales with zoom. Drawing, brush prediction, ruler labels, grid, playhead, and ruler seeking share the same screen/time mapping. Zoomed-out display pixels preserve peak energy across covered grid cells so thin marks stay visible. Scrolling alone does not change clip length. Painting beyond the existing end grows the clip through the last painted column. Playback and export use its actual sample count, including imported or trimmed durations. Time/data resolution stays constant as the clip grows.
-- Pitch increases upward, from **C2 (65.41 Hz) to 20,000 Hz**. Each octave occupies equal vertical space. The initial view retains the original **C2-C8** range and scale. Wheel over the canvas to scroll pitch, drag the right-hand scrollbar, or hold **Space** and drag with mouse or pen to pan in both axes. **Center C2-C8** restores the original pitch view. C notes have their approximate Hz value on the left; other notes use smaller, staggered labels. Strong horizontal lines mark octaves; faint lines mark semitones. Hovering reports the nearest note and actual frequency.
-- **Start**, **Play/Pause**, **End**, **Loop**, and **Volume** sit in the bordered timeline panel below the canvas. Drag the time ruler or bottom seek slider to scrub. Tapping Space toggles playback on release; Space-drag pans without toggling playback. End pauses at the current audible content end; pressing Play at that end restarts.
-- Playback/Loop automatically follows the last rendered sample at or above **0.0001 amplitude (-80 dBFS)**, before master volume. Erasing the tail shortens the loop without truncating the project; internal pauses remain intact. Erasing everything stops playback safely. Muting master volume does not delete content or change the endpoint. Header/transport/seek show this audible endpoint; the canvas can still navigate blank space, and WAV/MP3 export retains the rendered clip extent until explicitly truncated.
-- Edited brush/eraser results below **1/255 intensity (~0.39%)** snap to zero, so invisible feather residue is treated as deleted. New drawing weaker than that threshold does not allocate or extend hidden content. The cursor predictor uses the same rule. Untouched imported detail is preserved; audio endpoint detection is non-destructive and does not zero low-level interior PCM or discard source data.
-- Draw, erase, and adjust **Volume** during playback. Active strokes submit audio snapshots approximately every 50 ms, with a final render on release. Updates preserve the playhead and crossfade over 5 ms; volume changes are smoothed. **Loop** makes edits easy to hear on following passes. Render time and the audio device buffer add latency; edits behind the playhead are heard on the next pass.
-- Audio uses **44,100 samples/second**, mono, float PCM internally. WAV export is 16-bit PCM. MP3 export requests **320 kbps CBR at 44.1 kHz**, using `ffmpeg` with `libmp3lame` found on PATH. Bitrate is an encoding setting; internal PCM playback is uncompressed.
-- **Export WAV** and **MP3 320k** open the operating system's native save picker. Choose the destination and name; the expected extension is appended when none is provided. Export buttons wait for stroke completion and audio rendering. MP3 export uses a temporary WAV, which is removed after encoding or failure.
-- **Import** opens the native MP3/WAV file picker and replaces the current canvas with an editable spectrogram; Undo restores the previous canvas. WAV decoding/resampling is built in through SDL; MP3 decoding requires FFmpeg on PATH. Analysis runs in the background and resamples to 44.1 kHz mono. Playback stops and seeks to zero when import completes. The imported clip keeps its exact decoded sample count.
-- Imports show a **modal progress dialog** and pause playback. Editing, tools, transport, navigation, editor shortcuts, and additional drops are blocked until the operation finishes. **Cancel** (mouse or pen), or **Esc**, stops import and keeps the original canvas/history/preferences. Previously playing audio resumes after cancellation or failure. The dialog stays visible while the worker cleans up. The canvas is replaced only after decoding, analysis, and playback rendering all succeed; there is no partially imported canvas to undo.
-- The bar reports overall progress through WAV reading/conversion (0-25%), spectral analysis (25-85%), and playback rendering (85-100%). MP3 decoding has an animated indeterminate bar because its total decoded duration is not yet known; subsequent stages report percentages. Cancelling interrupts chunked file reads/conversion, checks analysis once per time frame, and checks synthesis between pitch rows and sample blocks. FFmpeg output is polled without blocking, and cancellation terminates and reaps the decoder on its worker thread. Closing the app also cancels outstanding import work before shutdown.
-- You can also **drag an MP3 or WAV from your file manager onto any part of the app window**. Drop import uses the same modal decoder, replacement behavior, and Undo as the Import button. Extensions are case-insensitive. For a multi-file drop, the first supported file is imported and the rest are ignored. Unsupported files show a status message without changing the canvas. Additional drops during import are ignored; drops during an export receive a busy message.
-- **Truncate before** deletes samples before the playhead and moves the remaining material to time zero. **Truncate after** deletes samples after it. Both change clip duration and can be undone. An entire clip can be truncated to zero samples safely. Spectral time-grid interpolation is used when shifting a cut that falls between columns; length remains accurate to a sample.
-
-Truncation also clips the retained imported waveform range, independently of the canvas/clip length. Extending the clip with new drawing cannot reveal deleted source audio again. Undo can restore the pre-trim source range. The imported layer remains silent beyond its retained end even after spectral erasing; only newly painted material can sound there.
-
-Imported audio now retains its decoded mono waveform alongside the editable magnitude grid. **An untouched import reproduces those mono samples exactly before master gain/export encoding**: its original phase, off-grid frequencies, transients, bass below C2, and frequencies above 20 kHz are preserved. Stereo is still downmixed to mono, and resampling/MP3 decoding may change the original file representation.
-
-Erasing computes attenuation from the edited grid relative to its original magnitude baseline, applies it to the original complex spectrum, and reconstructs with a 4096-point Hann FFT / 256-sample hop and weighted overlap-add. Only the edit delta is added to the original samples; unchanged windows bypass the FFT and remain exact. Painting adds only amplitude above the imported baseline with the existing sine brush, rather than resynthesizing the whole recording. Fresh drawings still use additive sine synthesis and therefore sound tonal/synthetic by design. Clear discards the imported source layer; Undo restores it. Trims crop the source waveform and transform the baseline with the grid. Erased regions are approximate spectral edits and can blur around selection boundaries; stereo editing and arbitrary natural voice synthesis are not implemented.
-
-## Projects and File menu
-
-The top **File** menu provides **New**, **Save**, **Save As**, **Open**, and **Exit**. **Ctrl+S** saves to the current filename; an untitled project opens the native save picker. **Ctrl+Shift+S** opens Save As; **Ctrl+N/O** create/open projects. The filename and an unsaved `*` appear in the menu bar/window title. New/Open/Exit ask Save, Discard, or Cancel when the canvas has unsaved changes; cancelling a save picker leaves the existing document intact.
-
-**`.ssk`** is a versioned, self-contained Spectral Sketchbook project. It stores the entire editable grid, exact clip length, decoded imported PCM, spectral baseline, and retained source offsets/end bounds. No original WAV/MP3 file is required to reopen it. Source-backed audio, edits, and trims survive save/load; app preferences remain global. Opening a project has a cancellable progress dialog, and project files can also be dropped onto the window. Undo history and playhead are session state; opening a project starts stopped at zero. Save uses a temporary file and atomic replacement; invalid or incomplete files report an error without replacing the current document.
-
-See [PROJECT_FORMAT.md](PROJECT_FORMAT.md) for the format and extension rules.
-
-## Saved preferences
-
-Preferences restore automatically at startup and save after 400 ms without a setting change, with a final save on exit. Each tool retains its own radius, softness, and pressure-opacity checkbox. The active tool, master volume, Loop, horizontal zoom, pitch/time scroll positions, normal window size/position, and maximized state are also preserved. Playback always starts stopped; canvas data is saved explicitly through project files.
-
-On Windows the file is `%APPDATA%\SpectralSketchbook\SpectralSketchbook\preferences.ini`, obtained through SDL's user preference directory, so it is shared across working directories and rebuilt executables. Close the app and remove that file to reset settings. Restored window positions are checked against connected displays. Missing/invalid entries use defaults; numeric values are clamped to valid ranges. Saves write a temporary file before replacing the existing file, and save errors are logged and shown in the status line. The GUI smoke test skips user preferences entirely so automated runs cannot change your settings.
-
-Existing preferences migrate from the prior application's preference directory on the first normal launch under the new name.
-
-## Design map for later sessions
-
-| File / type | Responsibility and extension points |
-| --- | --- |
-| `src/Spectrogram.h`: `Spectrogram` | Authoritative linear-amplitude grid with dynamic `width`, 398 pitch rows, and exact `lengthSamples`. Starts at 384 columns / two seconds. Imported PCM uses a retained `[sourceOffset, sourceEnd)` range independent of subsequent clip growth. Row-major resizing preserves existing data; trims update the grid, duration, and source range. Add project persistence here. |
-| `src/Spectrogram.cpp`: `stamp` | Converts a circular brush in viewport pixels into grid energy. Smoothstep feathering; pressure multiplies amplitude. Max compositing prevents overlapping events from making a light stroke louder. Erase uses a minimum target. Add other compositing modes here. |
-| `src/Spectrogram.cpp`: `synthesize` | Fresh canvases use deterministic additive synthesis, interpolated envelopes, fixed gain, soft limiting, and 5 ms edge fades. Imported canvases preserve the original source and add only painted increases above its baseline. Dense imported additions clamp only if they exceed full scale. |
-| `src/AudioEngine.*`: `AudioEngine` | Owns the SDL audio stream, transport, async renderer, PCM snapshot publication, gain, and WAV writer. The worker coalesces pending renders; the callback consumes published PCM. |
-| `src/AudioContent.h`: `findContentEnd` | Non-destructive trailing-silence endpoint detection at -80 dBFS. Each immutable `RenderedAudio` snapshot carries samples and its content end together, so playback cannot combine bounds from another render. Clip/export duration remains separate from loop duration. |
-| `src/ProjectIO.*`: `saveProject`, `loadProject` | Versioned `.ssk` binary serialization, self-contained source/baseline data, strict validation, cancellable loading, and atomic saves. `run` manages filename/dirty snapshot, File commands, and Save/Discard/Cancel flow. |
-| `src/EditHistory.h`: `EditHistory` | Up to 64 canvas snapshot transactions, undo/redo, no-op detection, and redo branch invalidation. `PointerInput` begins a transaction on the first canvas stamp and commits on stroke completion. Clear is a separate transaction. Tool settings are independent of canvas history. |
-| `src/PitchViewport.h`: `PitchViewport` | Six-octave visible pitch window, initially C2-C8. Shared row/screen transforms drive grid lines, texture coordinates, hover labels, painting, scrolling, and Space-drag navigation. View changes never edit audio data or history. |
-| `src/TimeViewport.h`: `TimeViewport` | Horizontal view with default 1x/two-second scale, center-anchored `setZoom`, offset scrolling, and shared screen/time transforms. Positive logarithmic zoom ranges from 0.125x to 8x; midpoint is 1x. The viewport is independent of allocated grid width; navigating empty space does not allocate audio or extend playback. |
-| `src/AudioFiles.*`: `FilePicker`, `importAudio` | SDL native async file dialogs with synchronized callback results, native WAV decode/conversion, and MP3 decode via an argument-based FFmpeg subprocess. Picker callback state remains valid independently of the editor. |
-| `src/ImportControl.h`: `ImportControl` | Shared atomic cancellation flag, monotonic overall progress, and processing stage. `importAudio` returns both the analyzed canvas and rendered PCM transactionally, or a cancellation result with no partial data. `AudioEngine::installImport` atomically installs ready PCM and invalidates stale background renders with an epoch counter. |
-| `src/SpectralImport.*`: `analyzeAudio` | Hann-windowed 8192-point FFT analysis into editable quarter-semitone magnitude rows. Retains immutable decoded PCM and an immutable spectral baseline via shared pointers so worker/undo snapshots do not duplicate source audio. |
-| `src/ImportedSynthesis.*` | Detects painted additions/reductions, copies untouched source exactly, or computes phase-preserving eraser deltas using an FFT mask and overlap-add. Grid changes never quantize the original recording onto oscillator pitches. |
-| `src/Fft.h` | Small radix-2 forward/inverse complex FFT used by imported-audio editing. |
-| `src/PenUiBridge.*`: `PenUiBridge` | Converts native SDL pen events into a single ImGui pointer stream. Sends position before down/up, tags the source as pen, suppresses duplicate synthetic input, and releases on proximity/focus loss. |
-| `src/Preferences.*`: `Brush`, `Preferences` | Tool settings and user preferences, text-file loading, validation, and atomic file replacement. `run` applies loaded preferences, captures changes each frame, debounces autosave, and saves on exit. Extend both the field list and serialization when adding a preference. |
-| `src/BrushGesture.h`: `BrushGesture` | Origin-based resizing and hardness adjustment math, separate from painting and panning. `PointerInput` captures modifier gestures begun on the canvas; `run` draws the live diameter-line/feather preview. |
-| `src/BrushShape.h`: `brushFalloff` | Shared falloff for paint, swatch, tip, and adjustment preview. Internal softness 0-1 preserves the previous smoothstep shape; 1-2 raises the feather to powers up to four for extra softness. Displayed hardness is `1 - softness / 2`. |
-| `src/BrushRaster.h`: `BrushRaster`, `compositeBrush` | Shared cell iterator and draw/erase compositing for the real stamp and cursor prediction. Owns screen-to-grid coordinates, clipping, pressure, and falloff so painting and preview cannot diverge. |
-| `src/BrushPreview.h`: `BrushPreview` | Copies only the visible time window plus interpolation neighbors, applies a hypothetical stamp, and samples the predicted canvas texture. Cost stays independent of total clip length. `run` uses it for normal cursor, resize-midpoint, and hardness previews; no alpha-ring approximation is used. |
-| `src/main.cpp`: `PointerInput` | Routes SDL pen axis/down/up/motion/proximity and mouse events into interpolated brush stamps. Captures only strokes begun on the canvas. Finishes on release, proximity loss, or focus loss. Suppresses synthetic pen/touch mouse painting. |
-| `src/main.cpp`: `Rect`, `theme`, `run` | Hit testing, dark styling, ImGui controls, canvas texture/grid, previews, timeline, preferences integration, and MP3 subprocess. Split these into editor/view/command classes when adding more panels. |
-| `tests/core_tests.cpp` | Checks pitch mapping, waveform frequency, duration, silence, pressure amplitude, feathering, event-rate-independent compositing, erasing, boundaries, and limiter output. Uses explicit checks in Release builds. |
-
-Pitch mapping is `midi = 36 + row / 4`, then `Hz = min(20000, 440 * 2^((midi - 69) / 12))`. Quarter-semitone rows preserve the labeled brush pitches exactly, including A4 at row 132. The last row is capped at exactly 20 kHz, shortening its final pitch interval. A wide brush deliberately excites neighboring frequencies. The texture and painted tones share this grid; imported audio retains its original frequencies and uses the grid as an editing mask. `stamp` accepts viewport bottom/top rows and clips to the visible range, so scrolling cannot shift the stored pitch of an existing stroke.
-
-Pressure controls amplitude, rather than brush size. Four times the pressure produces approximately four times the signal amplitude for a sparse stroke. There is no per-clip normalization, which would erase that relationship. Dense strokes encounter the soft limiter and therefore compress. Oscillator phase is continuous across the clip; time interpolation reduces discontinuities between columns. Maximum compositing also makes repeated stationary pen events harmless.
-
-Audio generation runs on a worker during drawing (snapshots at most every 50 ms) and after each finished stroke. Pending requests coalesce to the newest canvas, and every completed render is published even if another is pending, avoiding starvation during sustained strokes. Shared immutable PCM is atomically published. The callback crossfades old and new PCM at the same playhead position over 5 ms and smooths master gain. Transport uses atomics; seek/toggle operations acquire SDL's stream lock before clearing queued audio. The callback uses a fixed-size scratch array. Atomic shared pointers may internally lock and release a snapshot on the callback thread; this is a prototype architecture, not a hard real-time guarantee. Future work could use a preallocated PCM buffer pool and incremental synthesis.
-
-The pen path uses SDL's native Windows pointer backend (`WM_POINTER` / `GetPointerPenInfo`) with normalized pressure. SDL synthetic pen mouse/touch generation is disabled; `PenUiBridge` explicitly routes native input to ImGui once. CMake generates an integration copy of the pinned ImGui SDL backend: pen input is tagged correctly, global mouse polling and stale mouse-leave events cannot overwrite a pen-owned cursor, and OS mouse capture is avoided during pen use. Original dependency files are untouched. The bridge retains the pen position after proximity loss until actual mouse input takes over, so a quick tap's release does not jump to an unrelated mouse location. Export controls are disabled for canvas strokes/rendering, rather than any pen contact over a button. Enable **Windows Ink** in the tablet driver. Legacy WinTab-only input is not implemented. Pen erasing uses the toolbar or E shortcut; tilt, barrel buttons, and eraser-end detection are extension points.
-
-## Validation and limits
+From the repository root in PowerShell:
 
 ```powershell
-ctest --test-dir demo/build -C Release --output-on-failure
-# Run from build/ to keep smoke artifacts together:
-Push-Location demo/build
-./Release/SpectralSketchbook.exe --smoke-test
-Pop-Location
+.\build.ps1 -Run
 ```
 
-The GUI smoke test opens the actual SDL/ImGui app and checks pressure drawing, B/E, independent tool settings, undo/redo, native pen checkbox taps, pen slider drags, the Center button, mouse/pen panning, wheel scrolling to 20 kHz, audio publication before stroke release, and pen volume adjustment during playback. It writes `smoke.bmp`, `smoke-high.bmp`, and `smoke.wav`, then exits. It needs a desktop session and an audio device (or `SDL_AUDIO_DRIVER=dummy`). Core tests cover pitch/view mappings and a synthesized 20 kHz tone. `audio_tests` uses SDL's dummy audio driver to check continuous render publication, playback during editing, gain changes, loop, and pause. These check software routing; they do not certify a physical tablet's driver or confirm audible output on speakers.
+The script configures and builds the Release application, runs the test suite, and starts the app. If CMake is not installed but Python is available, the script can use the Python CMake package; install it with `python -m pip install cmake`.
 
-`timeline_tests` verifies horizontal growth, duration, trim semantics, undo/redo of dimensions, empty clips, and analyzed A4 pitch. `audio_tests` also checks stopping at the end of a clip longer than two seconds and safe playback after shortening/emptying it. `file_tests` covers Unicode WAV destinations, native WAV import, decoding errors, and MP3 encode/decode when FFmpeg is installed. On a Windows desktop, `./demo/build/Release/file_tests.exe --dialogs` opens and automatically cancels the native WAV save, MP3 save, and audio open dialogs to verify their integration without writing user files.
+To run the steps separately:
 
-Brush tests cover exact drag-distance diameter mapping, the 1/1024 px bounds, all four hardness directions, hardness clamping, and the softer feather. GUI smoke also exercises native pen Ctrl+Alt/Alt gestures and verifies they leave canvas data unchanged; it writes `smoke-resize.bmp` and `smoke-hardness.bmp` for preview inspection. The preference file retains internal radius/softness fields for compatibility with earlier versions; existing settings keep their original shape, while larger sizes and the extra softness range now persist too.
+```powershell
+cmake -S . -B build
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\SpectralSketchbook.exe
+```
 
-Preview tests compare sampled predictions against independently stamped canvas copies across drawing/erasing, tiny to maximum brushes, hardness, pressure enabled/disabled, fractional scroll positions, canvas edges, and growth beyond the current clip. They also verify prediction leaves the source canvas and duration unchanged.
+For DSP tests without downloading the GUI dependencies, configure with `-DSPECTRAL_SKETCHBOOK_CORE_ONLY=ON`.
 
-The GUI smoke test sends an SDL drop batch containing an unsupported file, a valid WAV, and an additional file; it verifies background import and Undo restores the original canvas and duration. SDL drop paths are copied before the event expires and routed to the same `startImport` handler used by the picker. File tests check supported/unsupported and mixed-case extensions.
+## More documentation
 
-Cancellation tests cover import analysis, edited-source rendering, and MP3 decoding, check prompt cleanup and absence of partial results, and verify full progress/ready PCM on success. The GUI smoke test attempts blocked canvas and undo input during a longer import, clicks the modal Cancel button with native pen events, and verifies the original canvas/tool state and playback are restored. It writes `smoke-import.bmp` for visual inspection. Audio tests also ensure an obsolete editor render cannot overwrite newly installed imported PCM.
-
-`fidelity_tests` checks exact untouched mono PCM (including impulses and sub-C2 bass), selective erasing, unchanged distant samples, additive painting, exact sample trims, Undo, Clear, and cooperative cancellation of edited-source rendering. Pristine source-copy rendering is intentionally fast; tests no longer assume that stage remains active long enough to poll externally. History's memory accounting includes shared source and baseline buffers once per unique allocation.
-
-Trim/regrowth regressions cover tail trims, head trims, sequential trims, complete deletion by either trim command, Undo/Redo, and retained spectral eraser edits. They extend a trimmed import by painting a new tone, then compare the entire appended region against the same paint over silent source PCM; deleted imported samples and filtered-source ringing must not reappear.
-
-Horizontal zoom checks cover the original default, zoom direction, anchored midpoint, time-coordinate round trips, range clamps, and preference round trips. GUI smoke uses native pen events to drag the zoom slider and activate 1x reset, verifies canvas data/playback do not change, and writes `smoke-zoom.bmp`.
-
-Content-end tests erase a playing clip's tail without changing its allocated length, verify Loop wraps at the shortened audible end, check master-volume independence, and stop safely on empty content. Brush tests cover sub-visible result deletion. `project_tests` checks blank/source-backed round trips, exact rendered sound, persisted source trim bounds, Unicode paths, failed/atomic saves, malformed files, and cancellation. GUI smoke verifies unsaved-prompt cancellation, Ctrl+S overwrite, New, and Open. Native dialog tests also cover project save/open.
-
-This prototype has no vertical zoom, stereo editing, or general lossless waveform editing yet. Pause and scrubbing can click. Longer/dense clips take more RAM and longer to synthesize; projects are uncompressed, and the grid, PCM, worker snapshots, and history are held in memory. Sample positions use signed 32-bit indices (roughly 13.5 hours at 44.1 kHz); practical clip length is constrained by memory and CPU much earlier. Live updates are asynchronous, not sample-accurate recording. The playhead tracks the callback's submitted sample position and can lead the speakers by a device buffer. A missing audio device leaves the editor usable and displays its error. The canvas uses fixed pitch/time resolution, so extremely small brushes can fall between cells.
-
-Dependencies: [SDL3](https://github.com/libsdl-org/SDL/tree/release-3.2.18) (zlib license), [Dear ImGui](https://github.com/ocornut/imgui/tree/v1.91.9b) (MIT). MP3 export is optional and uses a separately installed [FFmpeg](https://ffmpeg.org/) executable. Dependency license files remain in the fetched source trees under `build/_deps`; include them when redistributing binaries.
+- [User guide](docs/user-guide.md) — controls, audio workflows, projects, and preferences.
+- [Architecture](docs/architecture.md) — design map and implementation notes.
+- [Testing and validation](docs/testing.md) — test commands, coverage, and smoke-test requirements.
+- [Limitations](docs/limitations.md) — current constraints and future extension areas.
+- [Project format](docs/project-format.md) — `.ssk` binary format and compatibility rules.
