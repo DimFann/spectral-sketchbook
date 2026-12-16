@@ -44,7 +44,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 if ($Publish) {
     $publishDir = Join-Path $PSScriptRoot 'publish'
     New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $buildDir "$Config/SpectralSketchbook.exe") -Destination $publishDir -Force
+    $installManifest = Join-Path $buildDir 'install_manifest.txt'
+    if (Test-Path -LiteralPath $installManifest -PathType Leaf) {
+        $publishRoot = [System.IO.Path]::GetFullPath($publishDir) + [System.IO.Path]::DirectorySeparatorChar
+        foreach ($installedFile in Get-Content -LiteralPath $installManifest) {
+            $installedPath = [System.IO.Path]::GetFullPath($installedFile)
+            if (-not $installedPath.StartsWith($publishRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Install manifest path is outside the publish directory: $installedPath"
+            }
+            if (Test-Path -LiteralPath $installedPath -PathType Leaf) {
+                Remove-Item -LiteralPath $installedPath -Force
+            }
+        }
+    }
+    & $cmakeExe --install $buildDir --config $Config --prefix $publishDir
+    if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
     Write-Host "Published distributable to $publishDir"
 }
 if ($Run) {

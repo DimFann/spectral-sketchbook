@@ -75,6 +75,29 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect GitHub tags.' }
     if ($remoteTag) { throw "Tag '$releaseTag' already exists on origin." }
 
+    & (Join-Path $PSScriptRoot 'build.ps1') -Publish
+    $publishDir = Join-Path $PSScriptRoot 'publish'
+    $binaryPath = Join-Path $publishDir 'SpectralSketchbook.exe'
+    if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
+        throw "Published executable not found: $binaryPath"
+    }
+    $installManifest = Join-Path $PSScriptRoot 'build\install_manifest.txt'
+    if (-not (Test-Path -LiteralPath $installManifest -PathType Leaf)) {
+        throw "Publish manifest not found: $installManifest"
+    }
+    $publishRoot = [System.IO.Path]::GetFullPath($publishDir) + [System.IO.Path]::DirectorySeparatorChar
+    $releaseAssets = @(Get-Content -LiteralPath $installManifest | ForEach-Object {
+        $assetPath = [System.IO.Path]::GetFullPath($_)
+        if (-not $assetPath.StartsWith($publishRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Publish manifest path is outside the publish directory: $assetPath"
+        }
+        if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+            throw "Publish asset not found: $assetPath"
+        }
+        $assetPath
+    })
+    if ($releaseAssets.Count -eq 0) { throw 'No published release assets were found.' }
+
     [System.IO.File]::WriteAllText($versionPath, "$newVersion`n", [System.Text.Encoding]::ASCII)
     & $gitCommand.Source add -- VERSION
     if ($LASTEXITCODE -ne 0) { throw 'Unable to stage VERSION.' }
@@ -85,7 +108,7 @@ try {
     & $gitCommand.Source push origin HEAD
     if ($LASTEXITCODE -ne 0) { throw "Version commit created locally but could not be pushed. Push it, then create the draft with: gh release create $releaseTag --draft --generate-notes --target $releaseCommit" }
 
-    & $ghCommand.Source release create $releaseTag --draft --title "Spectral Sketchbook $releaseTag" --generate-notes --target $releaseCommit
+    & $ghCommand.Source release create $releaseTag --draft --title "Spectral Sketchbook $releaseTag" --generate-notes --target $releaseCommit @releaseAssets
     if ($LASTEXITCODE -ne 0) {
         throw "Version commit was pushed, but draft release creation failed. Retry with: gh release create $releaseTag --draft --title 'Spectral Sketchbook $releaseTag' --generate-notes --target $releaseCommit"
     }

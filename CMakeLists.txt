@@ -63,6 +63,18 @@ target_link_libraries(imgui_backend PUBLIC SDL3::SDL3)
 add_executable(spectral_sketchbook src/main.cpp src/AudioEngine.cpp src/PenUiBridge.cpp src/AudioFiles.cpp)
 set_target_properties(spectral_sketchbook PROPERTIES OUTPUT_NAME "SpectralSketchbook")
 target_link_libraries(spectral_sketchbook PRIVATE draw_core imgui_backend)
+if(POLICY CMP0207)
+  cmake_policy(SET CMP0207 NEW)
+endif()
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION .)
+include(InstallRequiredSystemLibraries)
+install(TARGETS spectral_sketchbook
+  RUNTIME_DEPENDENCIES
+    PRE_EXCLUDE_REGEXES "api-ms-" "ext-ms-"
+    POST_EXCLUDE_REGEXES ".*[Ww][Ii][Nn][Dd][Oo][Ww][Ss].*[Ss][Yy][Ss][Tt][Ee][Mm]32.*" ".*[Ww][Ii][Nn][Dd][Oo][Ww][Ss].*[Ss][Yy][Ss][Ww][Oo][Ww]64.*"
+  RUNTIME DESTINATION .)
+install(FILES "${sdl3_SOURCE_DIR}/LICENSE.txt" DESTINATION . RENAME SDL3-LICENSE.txt)
+install(FILES "${imgui_SOURCE_DIR}/LICENSE.txt" DESTINATION . RENAME DearImGui-LICENSE.txt)
 add_executable(audio_tests tests/audio_tests.cpp src/AudioEngine.cpp)
 target_link_libraries(audio_tests PRIVATE draw_core SDL3::SDL3)
 add_test(NAME audio_tests COMMAND audio_tests)

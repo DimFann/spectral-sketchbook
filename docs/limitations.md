@@ -8,4 +8,4 @@ The audio callback currently uses atomically published shared PCM snapshots. Ato
 
 ## Dependencies and redistribution
 
-The application fetches [SDL3](https://github.com/libsdl-org/SDL/tree/release-3.2.18) (zlib license) and [Dear ImGui](https://github.com/ocornut/imgui/tree/v1.91.9b) (MIT) at pinned revisions. MP3 import/export is optional and uses a separately installed [FFmpeg](https://ffmpeg.org/) executable. Dependency license files remain in the fetched source trees under `build/_deps`; include them when redistributing binaries.
+The application fetches [SDL3](https://github.com/libsdl-org/SDL/tree/release-3.2.18) (zlib license) and [Dear ImGui](https://github.com/ocornut/imgui/tree/v1.91.9b) (MIT) at pinned revisions. MP3 import/export is optional and uses a separately installed [FFmpeg](https://ffmpeg.org/) executable, which is not bundled. `build.ps1 -Publish` includes required runtime DLLs and copies the SDL3 and Dear ImGui license files alongside the executable for redistribution.
