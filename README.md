@@ -1,6 +1,9 @@
 # Spectral Sketchbook
 
-Spectral Sketchbook is a desktop audio instrument for drawing and editing sound on a time-versus-pitch canvas. Its goal is to make sound design visual: draw tones from scratch or import audio and paint spectral changes while preserving the original recording where it is unchanged.
+Spectral Sketchbook is a desktop audio instrument for drawing and editing sound on a time-versus-pitch canvas. 
+
+* Current goals are prototyping, nailing sample creation feel/output.
+* Follow-up may include layer and track features for organizing produced samples into longer tracks.
 
 ## Repository contents
 
