@@ -17,6 +17,7 @@ int main() {
     prefs.eraserBrush.radius=57;prefs.eraserBrush.softness=.978f;prefs.eraserBrush.pressureOpacity=true;
     prefs.eraseTool=true;prefs.volume=.12345678f;prefs.loop=true;prefs.pitchBottom=73.2f;
     prefs.timeZoom=2.75f;prefs.timeStart=1.2f;prefs.pitchZoom=3.25f;prefs.pitchBottom=280;
+    prefs.tempo=123.5f;prefs.meter=6;
     prefs.windowWidth=1600;prefs.windowHeight=1000;prefs.windowX=-1500;prefs.windowY=100;
     prefs.windowPosition=true;prefs.maximized=true;
     std::string error;
@@ -32,13 +33,17 @@ int main() {
     auto safe=Preferences::load(path);
     check(safe.drawBrush.radius==512 && safe.eraserBrush.radius==.5f,"Tool sizes must clamp to valid ranges");
     check(safe.drawBrush.softness==.65f && safe.eraserBrush.softness==.65f,"Nonfinite values must use defaults");
-    check(safe.volume==.65f && !safe.loop && !safe.drawBrush.pressureOpacity,"Invalid values must not prevent valid preferences loading");
+    check(safe.volume==1 && !safe.loop && !safe.drawBrush.pressureOpacity,"Invalid values must not prevent valid preferences loading");
+    check(safe.tempo==90 && safe.meter==2,"Missing musical grid settings must default to 4/4 at 90 BPM");
     check(safe.pitchBottom==PitchViewport{}.maxBottom() && safe.windowWidth==1024 && safe.windowHeight==720,"View and window ranges must clamp");
     {std::ofstream out(path);out<<"pitch_bottom=9999\npitch_zoom=2\n";}
     auto zoomed=Preferences::load(path);
     check(zoomed.pitchZoom==2 && zoomed.pitchBottom==253,"Pitch bounds must use the saved zoom regardless of key order");
     {std::ofstream out(path);out<<"pitch_zoom=nan\n";}
     check(Preferences::load(path).pitchZoom==1,"Invalid pitch zoom must use the default");
+    {std::ofstream out(path);out<<"tempo=9999\nmeter=-4\n";}
+    auto timing=Preferences::load(path);
+    check(timing.tempo==300 && timing.meter==0,"Musical grid preferences must clamp to supported values");
     check(safe.save(path,error),"Could not restore malformed-data test result");
     check(!prefs.save(directory/"missing"/"prefs.ini",error) && !error.empty(),"Save failure must report an error");
     check(Preferences::load(path)==safe,"A failed save must leave existing preferences intact");

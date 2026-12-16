@@ -1,5 +1,6 @@
 #include "Spectrogram.h"
 #include "TimeViewport.h"
+#include "MusicalGrid.h"
 #include "EditHistory.h"
 #include "SpectralImport.h"
 #include <cmath>
@@ -9,6 +10,28 @@
 using namespace drawdaw;
 void check(bool ok,const char* message) {if(!ok) {std::cerr<<message<<'\n';std::exit(1);}}
 int main() {
+    MusicalGrid grid;
+    check(grid.meter==2 && grid.tempo==90,"Musical grid must default to 4/4 at 90 BPM");
+    check(std::abs(grid.barSeconds()-8.0/3)<1e-9,"A 4/4 bar at 90 quarter-note BPM must last 8/3 seconds");
+    grid.tempo=120;
+    auto lines=grid.lines(0,4,1000);
+    int bars=0,beats=0,subdivisions=0;
+    for(auto line:lines) {
+        if(line.weight==MusicalGrid::Weight::Bar) ++bars;
+        else if(line.weight==MusicalGrid::Weight::Beat) ++beats;
+        else ++subdivisions;
+    }
+    check(bars==3 && beats==6 && subdivisions==24,"4/4 grid must distinguish bars, quarter-note beats, and sixteenth subdivisions");
+    grid.meter=1;check(grid.barSeconds()==1.5,"3/4 must place a bar every three quarter notes");
+    grid.meter=6;check(grid.beatSeconds()==.25 && grid.barSeconds()==1.5,"6/8 must use six eighth notes per bar at quarter-note BPM");
+    auto panned=grid.lines(1.45,.2,600);
+    bool anchored=false;
+    for(auto line:panned) if(line.weight==MusicalGrid::Weight::Bar && line.bar==2 && line.seconds==1.5) anchored=true;
+    check(anchored,"Panning must preserve bar positions relative to time zero");
+    grid.tempo=300;
+    auto compressed=grid.lines(0,16,200);
+    check(!compressed.empty(),"Compressed grids must retain bars");
+    for(auto line:compressed) check(line.weight==MusicalGrid::Weight::Bar,"Compressed grids must hide crowded beats and subdivisions");
     TimeViewport view;view.pan(-200,400);check(view.start==1,"Drag left must reveal later time");
     view.scroll(-100);check(view.start==0,"Time view must stop at zero");
     check(view.zoom==1 && view.span()==2,"Default horizontal scale must remain two seconds at 1x");

@@ -27,7 +27,7 @@ public:
     bool available() const { return stream != nullptr; }
     std::string error;
     std::atomic<bool> playing{false}, loop{false}, rendering{false};
-    std::atomic<float> gain{0.65f};
+    std::atomic<float> gain{1.0f};
 private:
     struct RenderedAudio {
         std::vector<float> samples;
@@ -45,7 +45,7 @@ private:
     // Accessed exclusively by the SDL audio callback.
     std::shared_ptr<const RenderedAudio> currentPcm,previousPcm;
     int fadeRemaining=0;
-    float smoothedGain=0.65f;
+    float smoothedGain=1.0f;
     std::mutex mutex;
     std::condition_variable changed;
     std::optional<Spectrogram> pending;

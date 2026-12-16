@@ -14,7 +14,8 @@ struct Brush {
 struct Preferences {
     Brush drawBrush,eraserBrush{24,0.65f,true};
     bool eraseTool=false,loop=false;
-    float volume=.65f,pitchBottom=0,pitchZoom=1,timeStart=0,timeZoom=1;
+    float volume=1,pitchBottom=0,pitchZoom=1,timeStart=0,timeZoom=1,tempo=90;
+    int meter=2;
     int windowWidth=1280,windowHeight=850,windowX=0,windowY=0;
     bool windowPosition=false,maximized=false;
     bool operator==(const Preferences&) const = default;

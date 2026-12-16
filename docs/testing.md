@@ -35,4 +35,6 @@ For cursor note labels, inspect `smoke-cursor-note.bmp` (small brush, label besi
 
 GUI smoke also checks that Esc resets vertical zoom to 1x without changing horizontal zoom.
 
+Musical-grid tests cover the 4/4 at 90 BPM default, bar/beat/subdivision counts, 3/4 and 6/8 timing, panning anchors, density reduction, and saved tempo/meter validation. GUI smoke selects a meter with the pen, drags tempo, types a decimal BPM value, and verifies unchanged audio/content plus the requested control order. Inspect `smoke-timing.bmp` for bar lines and the separate ruler border, and `smoke-layout-small.bmp` for the layout at 1024 by 720.
+
 Shift note-lock smoke checks compare mouse and pen draw/erase gestures with vertical drift against perfectly horizontal strokes at normal and scrolled/zoomed pitch scales. They check hover snapping, releasing Shift mid-stroke, and focus-loss cleanup. `smoke-note-snap.bmp` shows the locked cursor and note label.

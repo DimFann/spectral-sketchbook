@@ -4,6 +4,7 @@
 #include "PenUiBridge.h"
 #include "Preferences.h"
 #include "TimeViewport.h"
+#include "MusicalGrid.h"
 #include "AudioFiles.h"
 #include "BrushGesture.h"
 #include "BrushShape.h"
@@ -253,6 +254,8 @@ int run(bool smoke) {
     Brush drawBrush=savedPreferences.drawBrush,eraserBrush=savedPreferences.eraserBrush;
     bool eraseTool=savedPreferences.eraseTool;
     audio.gain=savedPreferences.volume;audio.loop=savedPreferences.loop;
+    MusicalGrid musicalGrid;musicalGrid.tempo=savedPreferences.tempo;musicalGrid.meter=savedPreferences.meter;
+    float tempoDraft=musicalGrid.tempo;
     auto activeBrush=[&]() -> Brush& {return eraseTool?eraserBrush:drawBrush;};
     PointerInput pointer;PenUiBridge penUi;Rect canvas;
     pointer.view.bottom=savedPreferences.pitchBottom;
@@ -268,6 +271,7 @@ int run(bool smoke) {
         next.pitchZoom=pointer.view.zoom;
         next.timeStart=pointer.time.start;
         next.timeZoom=pointer.time.zoom;
+        next.tempo=musicalGrid.tempo;next.meter=musicalGrid.meter;
         auto flags=SDL_GetWindowFlags(window);
         if(!(flags&SDL_WINDOW_MINIMIZED)) next.maximized=(flags&SDL_WINDOW_MAXIMIZED)!=0;
         if(!(flags&(SDL_WINDOW_MAXIMIZED|SDL_WINDOW_MINIMIZED))) {
@@ -277,6 +281,8 @@ int run(bool smoke) {
         return next;
     };
     Rect radiusControl,pressureControl,centerControl,volumeControl,importCancelControl,zoomControl,zoomResetControl,canvasZoomControl,unsavedCancelControl;
+    Rect meterControl,tempoControl,tempoInputControl,rulerControl,timeViewControl,seekControl,playbackControl,canvasResetControl;
+    std::array<Rect,MusicalGrid::meters.size()> meterOptions;
     std::vector<float> smokePainted;
     std::vector<float> smokeGestureImage;Brush smokeGestureBrush;
     bool smokePlayback=false,smokePlaybackStarted=false;
@@ -480,7 +486,7 @@ int run(bool smoke) {
         if(smoke && frames>=2 && !smokePlaybackStarted && !audio.rendering && audio.contentDuration()>0) {
             if(!audio.playing) audio.toggle();smokePlaybackStarted=true;
         }
-        if(smoke && frames>=9 && frames<=105) {
+        if(smoke && frames>=9 && frames<=133) {
             // Multi-frame pen interactions exercise actual ImGui widgets, not just routing.
             SDL_Event t{};
             auto penEvent=[&](SDL_EventType type,float x,float y) {
@@ -558,7 +564,7 @@ int run(bool smoke) {
             if(frames==58) penEvent(SDL_EVENT_PEN_UP,volumeControl.min.x+120,volumeY);
             if(frames==62) {
                 verify(audio.gain>.7f && audio.playing==smokePlayback,"Pen volume adjustment failed during playback");
-                t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);audio.gain=.65f;
+                t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);audio.gain=1;
             }
             auto modifiers=[&](SDL_Keymod mod,bool held) {
                 SDL_Event k{};k.type=held?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;k.key.key=SDLK_LALT;k.key.mod=mod;dispatch(k);
@@ -699,10 +705,47 @@ int run(bool smoke) {
             if(frames==105) {
                 SDL_Event shift{};shift.type=SDL_EVENT_KEY_UP;shift.key.key=SDLK_LSHIFT;dispatch(shift);
                 verify(!pointer.noteLocked,"Shift release must unlock the cursor");
+                verify(canvasResetControl.max.y<canvas.min.y && zoomControl.max.y<canvas.min.y && canvasZoomControl.max.y<canvas.min.y,
+                       "Reset and zoom controls must be above the canvas");
+                verify(meterControl.max.y<canvas.min.y && tempoControl.max.y<canvas.min.y && tempoInputControl.max.y<canvas.min.y,
+                       "Meter and tempo controls must be above the canvas");
+                verify(rulerControl.max.y<timeViewControl.min.y && timeViewControl.max.y<seekControl.min.y && seekControl.max.y<playbackControl.min.y,
+                       "Timeline, time-view slider, playback slider, and playback buttons must appear in that order");
             }
+            auto tapPen=[&](const Rect& control,bool down) {
+                penEvent(down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP,(control.min.x+control.max.x)*.5f,(control.min.y+control.max.y)*.5f);
+            };
+            if(frames==108) tapPen(meterControl,true);
+            if(frames==109) tapPen(meterControl,false);
+            if(frames==111) tapPen(meterOptions[1],true);
+            if(frames==112) tapPen(meterOptions[1],false);
+            if(frames==115) verify(musicalGrid.meter==1,"Meter dropdown must select 3/4 with native pen input");
+            float ty=(tempoControl.min.y+tempoControl.max.y)*.5f;
+            if(frames==116) penEvent(SDL_EVENT_PEN_DOWN,tempoControl.min.x+80,ty);
+            if(frames==118) penEvent(SDL_EVENT_PEN_MOTION,tempoControl.min.x+140,ty);
+            if(frames==119) penEvent(SDL_EVENT_PEN_UP,tempoControl.min.x+140,ty);
+            if(frames==121) verify(musicalGrid.tempo>150,"Tempo slider must adjust BPM");
+            if(frames==123) tapPen(tempoInputControl,true);
+            if(frames==124) tapPen(tempoInputControl,false);
+            if(frames==126) {
+                SDL_Event text{};text.type=SDL_EVENT_TEXT_INPUT;text.text.windowID=SDL_GetWindowID(window);text.text.text="123.5";dispatch(text);
+            }
+            if(frames==127 || frames==128) {
+                SDL_Event enter{};enter.type=frames==127?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;
+                enter.key.windowID=SDL_GetWindowID(window);enter.key.key=SDLK_RETURN;enter.key.scancode=SDL_SCANCODE_RETURN;dispatch(enter);
+            }
+            if(frames==130) {
+                verify(musicalGrid.tempo==123.5f,"Tempo textbox must accept a typed BPM value");
+                verify(image.energy==smokeGestureImage && audio.playing==smokePlayback,"Meter and tempo edits must preserve content and playback");
+                musicalGrid=MusicalGrid{};tempoDraft=musicalGrid.tempo;
+                pointer.time.setZoom(.5f);
+                t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);
+            }
+            if(frames==133) pointer.time.setZoom(1);
+            if(frames==132) SDL_SetWindowSize(window,1024,720);
         }
         SDL_Event e;
-        if(smoke && frames>=106 && !smokeDropStarted && !audio.rendering) {
+        if(smoke && frames>=134 && !smokeDropStarted && !audio.rendering) {
             smokeDropStarted=true;smokeBeforeDrop=image;
             if(!audio.exportWav("smoke-drop.wav")) {result=7;running=false;}
             else {
@@ -862,10 +905,10 @@ int run(bool smoke) {
         ImGui::Separator();
         if(ImGui::Checkbox("Erase [E]",&eraseTool)) pointer.finish(audio,image);
         ImGui::SameLine();auto& brush=activeBrush();
-        ImGui::SetNextItemWidth(175);float diameter=brush.radius*2;
+        ImGui::SetNextItemWidth(vp->WorkSize.x<1100?125.0f:175.0f);float diameter=brush.radius*2;
         if(ImGui::SliderFloat(eraseTool?"Eraser size":"Brush size",&diameter,1,1024,"%.0f px")) brush.radius=diameter*.5f;
         radiusControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();ImGui::SetNextItemWidth(155);float hardness=brush.hardness();
+        ImGui::SameLine();ImGui::SetNextItemWidth(vp->WorkSize.x<1100?115.0f:155.0f);float hardness=brush.hardness();
         if(ImGui::SliderFloat("Hardness",&hardness,0,1,"%.2f")) brush.setHardness(hardness);
         ImGui::SameLine();if(ImGui::Button("Clear")) {
             pointer.finish(audio,image);pointer.history.begin(image);image.clear();
@@ -876,6 +919,14 @@ int run(bool smoke) {
         ImGui::SameLine();if(ImGui::Button("MP3 320k")) picker.show(window,FileAction::ExportMp3);
         ImGui::SameLine();if(ImGui::Button("Import")) picker.show(window,FileAction::Import);
         ImGui::EndDisabled();
+        if(ImGui::GetItemRectMax().x+ImGui::CalcTextSize("Reset canvas zoom").x+44<vp->WorkPos.x+vp->WorkSize.x) ImGui::SameLine();
+        if(ImGui::Button("Reset canvas zoom")) {
+            pointer.finish(audio,image);pointer.setCanvasZoom(1);pointer.time.setZoom(1);
+        }
+        canvasResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(smoke && frames==133 && std::abs(canvasResetControl.min.y-radiusControl.min.y)>1) {
+            SDL_Log("Reset canvas zoom must fit the top button row at minimum width");result=6;running=false;
+        }
         if(ImGui::Checkbox("Pressure controls opacity (volume)",&brush.pressureOpacity)) pointer.finish(audio,image);
         pressureControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SameLine();
@@ -899,10 +950,47 @@ int run(bool smoke) {
         ImGui::SameLine();if(ImGui::Button("Center C2-C8")) {pointer.finish(audio,image);pointer.view.reset();}
         centerControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SameLine();ImGui::TextDisabled("Wheel: pitch / Shift+wheel: time\nSpace+drag: pan / Ctrl+Space+drag: zoom\nCtrl+Alt+drag: size / Alt+drag: hardness");
+        float canvasZoom=pointer.view.zoom;ImGui::SetNextItemWidth(190);
+        if(ImGui::SliderFloat("Canvas zoom",&canvasZoom,PitchViewport::minZoom,PitchViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
+            pointer.finish(audio,image);pointer.setCanvasZoom(canvasZoom);
+        }
+        canvasZoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Scale time and pitch together. Ctrl+Space+drag on the canvas: right zooms in, left zooms out.");
+        ImGui::SameLine();float zoom=pointer.time.zoom;ImGui::SetNextItemWidth(190);
+        if(ImGui::SliderFloat("Horizontal zoom",&zoom,TimeViewport::minZoom,TimeViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
+            pointer.finish(audio,image);pointer.time.setZoom(zoom);
+        }
+        zoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: compress timing. Right: spread timing. Center: original 1x view.");
+        ImGui::SameLine();if(ImGui::Button("1x")) {pointer.finish(audio,image);pointer.time.setZoom(1);}
+        zoomResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        ImGui::SetNextItemWidth(105);
+        bool meterOpen=ImGui::BeginCombo("Meter",MusicalGrid::meters[musicalGrid.meter].label);
+        meterControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(meterOpen) {
+            for(int i=0;i<int(MusicalGrid::meters.size());++i) {
+                if(ImGui::Selectable(MusicalGrid::meters[i].label,musicalGrid.meter==i)) musicalGrid.meter=i;
+                meterOptions[i]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(musicalGrid.meter==i) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();ImGui::SetNextItemWidth(220);
+        if(ImGui::SliderFloat("Tempo",&musicalGrid.tempo,MusicalGrid::minTempo,MusicalGrid::maxTempo,"%.1f BPM",ImGuiSliderFlags_AlwaysClamp)) tempoDraft=musicalGrid.tempo;
+        tempoControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        ImGui::SameLine();ImGui::SetNextItemWidth(90);
+        bool tempoSubmitted=ImGui::InputFloat("BPM",&tempoDraft,0,0,"%.1f",ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+        if(tempoSubmitted || ImGui::IsItemDeactivatedAfterEdit()) {
+            if(std::isfinite(tempoDraft)) musicalGrid.tempo=std::clamp(tempoDraft,MusicalGrid::minTempo,MusicalGrid::maxTempo);
+            tempoDraft=musicalGrid.tempo;
+        }
+        if(!ImGui::IsItemActive()) tempoDraft=musicalGrid.tempo;
+        tempoInputControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Quarter-note beats per minute (20-300). Changes the grid spacing.");
         ImVec2 origin=ImGui::GetCursorScreenPos();
         const float gutter=124;
         float w=std::max(200.0f,ImGui::GetContentRegionAvail().x-gutter-36);
-        float h=std::max(180.0f,ImGui::GetContentRegionAvail().y-295);
+        float h=std::max(180.0f,ImGui::GetContentRegionAvail().y-215);
         canvas={{origin.x+gutter,origin.y+15},{origin.x+gutter+w,origin.y+15+h}};
         pointer.updateNoteLock(canvas);
         float cursorY=pointer.canvasY(canvas);
@@ -953,7 +1041,17 @@ int run(bool smoke) {
             bool octave=note%12==0;
             dl->AddLine({canvas.min.x,y},{canvas.max.x,y},octave?IM_COL32(139,181,196,110):IM_COL32(103,128,152,30),octave?1.2f:1.0f);
         }
-        for(int i=0;i<=8;++i) {float x=canvas.min.x+w*i/8;dl->AddLine({x,canvas.min.y},{x,canvas.max.y},IM_COL32(117,142,162,45));}
+        auto gridLines=musicalGrid.lines(pointer.time.start,pointer.time.span(),w);
+        for(const auto& line:gridLines) {
+            float x=canvas.min.x+w*pointer.time.normalizedX(float(line.seconds));
+            bool bar=line.weight==MusicalGrid::Weight::Bar,beat=line.weight==MusicalGrid::Weight::Beat;
+            dl->AddLine({x,canvas.min.y},{x,canvas.max.y},
+                        bar?IM_COL32(173,202,219,175):beat?IM_COL32(135,164,184,95):IM_COL32(117,142,162,40),bar?2.0f:beat?1.0f:.5f);
+            if(bar && musicalGrid.barSeconds()/pointer.time.span()*w>=40) {
+                char label[32];std::snprintf(label,sizeof(label),"Bar %lld",line.bar);
+                dl->AddText({x+5,canvas.min.y+4},muted,label);
+            }
+        }
         float playX=canvas.min.x+w*pointer.time.normalizedX(audio.position());
         dl->AddLine({playX,canvas.min.y},{playX,canvas.max.y},IM_COL32(255,202,122,255),2);
         if(canvasInteractive && canvas.contains(pointer.x,cursorY) && !pointer.spaceHeld && !pointer.panning && !pointer.gesture.active()) {
@@ -991,13 +1089,16 @@ int run(bool smoke) {
             pointer.finish(audio,image);view.bottom=scroll;
         }
         ImGui::SetCursorScreenPos(origin);ImGui::Dummy({gutter+w,h+30});
-        // Draw the complete timeline panel background/border behind its widgets.
-        dl->ChannelsSplit(2);dl->ChannelsSetCurrent(1);
-        ImVec2 timelineMin{origin.x-4,canvas.max.y+1};
+        // The time ruler has its own border; playback controls remain outside it.
+        ImVec2 timelineMin{canvas.min.x-4,canvas.max.y+1};
+        ImVec2 timelineMax{canvas.max.x+4,canvas.max.y+36};
+        dl->AddRectFilled(timelineMin,timelineMax,IM_COL32(9,15,24,255),4);
+        dl->AddRect(timelineMin,timelineMax,IM_COL32(94,128,150,220),4,0,1.2f);
         // The bottom ruler is a seek surface independent of the drawing surface.
         ImGui::SetCursorScreenPos({canvas.min.x,canvas.max.y+5});
         ImVec2 ruler=ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("Timeline",{w,30});
+        rulerControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)) audio.seek(pointer.time.timeAt(std::clamp((ImGui::GetIO().MousePos.x-ruler.x)/w,0.0f,1.0f)));
         for(int i=0;i<=8;++i) {
             char text[24];std::snprintf(text,sizeof(text),pointer.time.span()<1?"%.3f":"%.2f",pointer.time.timeAt(float(i)/8));
@@ -1006,31 +1107,18 @@ int run(bool smoke) {
         ImGui::SetCursorScreenPos({origin.x,canvas.max.y+38});
         if(ImGui::Button("< Earlier")) pointer.time.scroll(-pointer.time.span());
         ImGui::SameLine();if(ImGui::Button("Later >")) pointer.time.scroll(pointer.time.span());
-        ImGui::SameLine();float zoom=pointer.time.zoom;ImGui::SetNextItemWidth(190);
-        if(ImGui::SliderFloat("Horizontal zoom",&zoom,TimeViewport::minZoom,TimeViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
-            pointer.finish(audio,image);pointer.time.setZoom(zoom);
-        }
-        zoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: compress timing. Right: spread timing. Center: original 1x view.");
-        ImGui::SameLine();if(ImGui::Button("1x")) {pointer.finish(audio,image);pointer.time.setZoom(1);}
-        zoomResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SameLine();float timeStart=pointer.time.start;ImGui::SetNextItemWidth(-1);
         if(ImGui::SliderFloat("##time-view",&timeStart,0,std::max(image.seconds()+pointer.time.span(),pointer.time.start+pointer.time.span()),"View from %.2f s")) {
             pointer.finish(audio,image);pointer.time.start=std::clamp(timeStart,0.0f,TimeViewport::maxStart);
         }
+        timeViewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SetCursorScreenPos({origin.x,canvas.max.y+78});
-        float canvasZoom=view.zoom;ImGui::SetNextItemWidth(190);
-        if(ImGui::SliderFloat("Canvas zoom",&canvasZoom,PitchViewport::minZoom,PitchViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
-            pointer.finish(audio,image);pointer.setCanvasZoom(canvasZoom);
-        }
-        canvasZoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Scale time and pitch together. Ctrl+Space+drag on the canvas: right zooms in, left zooms out.");
-        ImGui::SameLine();if(ImGui::Button("Reset canvas zoom")) {
-            pointer.finish(audio,image);pointer.setCanvasZoom(1);pointer.time.setZoom(1);
-        }
-        ImGui::SetCursorScreenPos({origin.x,canvas.max.y+118});
         ImGui::BeginDisabled(!audio.available());
+        float seek=audio.position();ImGui::SetNextItemWidth(-1);
+        if(ImGui::SliderFloat("##seek",&seek,0,std::max(.001f,audio.contentDuration()),"Playback %.3f s")) audio.seek(seek);
+        seekControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(ImGui::Button("|< Start")) audio.seek(0);
+        playbackControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SameLine();if(ImGui::Button(audio.playing?"Pause":"Play",{90,0})) audio.toggle();
         ImGui::SameLine();if(ImGui::Button("End >|")) {audio.playing=false;audio.seek(audio.contentDuration());}
         ImGui::SameLine();bool loop=audio.loop;if(ImGui::Checkbox("Loop",&loop)) audio.loop=loop;
@@ -1038,7 +1126,6 @@ int run(bool smoke) {
         volumeControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SameLine();ImGui::Text("%.2f / %.2f s",audio.position(),audio.contentDuration());
         ImGui::EndDisabled();
-        float seek=audio.position();ImGui::SetNextItemWidth(-1);if(ImGui::SliderFloat("##seek",&seek,0,std::max(.001f,audio.contentDuration()),"%.3f s")) audio.seek(seek);
         ImGui::BeginDisabled(importJob.valid() || picker.busy());
         auto truncate=[&](bool before) {
             pointer.finish(audio,image);pointer.history.begin(image);
@@ -1050,12 +1137,10 @@ int run(bool smoke) {
         };
         if(ImGui::Button("Truncate before")) truncate(true);
         ImGui::SameLine();if(ImGui::Button("Truncate after")) truncate(false);
+        if(smoke && frames==133 && ImGui::GetItemRectMax().y>vp->WorkPos.y+vp->WorkSize.y-20) {
+            SDL_Log("Playback controls do not fit the minimum window height");result=6;running=false;
+        }
         ImGui::EndDisabled();
-        ImVec2 timelineMax{vp->WorkPos.x+vp->WorkSize.x-4,ImGui::GetItemRectMax().y+6};
-        dl->ChannelsSetCurrent(0);
-        dl->AddRectFilled(timelineMin,timelineMax,IM_COL32(9,15,24,255),6);
-        dl->AddRect(timelineMin,timelineMax,IM_COL32(94,128,150,220),6,0,1.2f);
-        dl->ChannelsMerge();
         if(!audio.available()) ImGui::TextColored({1,.5f,.5f,1},"Audio unavailable: %s",audio.error.c_str());
         else ImGui::TextDisabled("%s",status.c_str());
         if(canvasInteractive && canvas.contains(pointer.x,cursorY)) {
@@ -1160,6 +1245,12 @@ int run(bool smoke) {
         }
         if(smoke && frames==104) {
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-note-snap.bmp");SDL_DestroySurface(shot);}
+        }
+        if(smoke && frames==131) {
+            if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-timing.bmp");SDL_DestroySurface(shot);}
+        }
+        if(smoke && frames==133) {
+            if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-layout-small.bmp");SDL_DestroySurface(shot);}
         }
         if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && !audio.rendering) {
             SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr);

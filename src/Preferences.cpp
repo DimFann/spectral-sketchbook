@@ -1,6 +1,7 @@
 #include "Preferences.h"
 #include "PitchViewport.h"
 #include "TimeViewport.h"
+#include "MusicalGrid.h"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -64,6 +65,8 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="pitch_zoom") number(value,p.pitchZoom,PitchViewport::minZoom,PitchViewport::maxZoom);
         else if(key=="time_start") number(value,p.timeStart,0,TimeViewport::maxStart);
         else if(key=="time_zoom") number(value,p.timeZoom,TimeViewport::minZoom,TimeViewport::maxZoom);
+        else if(key=="tempo") number(value,p.tempo,MusicalGrid::minTempo,MusicalGrid::maxTempo);
+        else if(key=="meter") integer(value,p.meter,0,int(MusicalGrid::meters.size())-1);
         else if(key=="window.width") integer(value,p.windowWidth,1024,16384);
         else if(key=="window.height") integer(value,p.windowHeight,720,16384);
         else if(key=="window.x") integer(value,p.windowX,-100000,100000);
@@ -93,6 +96,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"pitch_zoom="<<pitchZoom<<'\n'
        <<"time_start="<<timeStart<<'\n'
        <<"time_zoom="<<timeZoom<<'\n'
+       <<"tempo="<<tempo<<'\n'<<"meter="<<meter<<'\n'
        <<"window.width="<<windowWidth<<'\n'<<"window.height="<<windowHeight<<'\n'
        <<"window.x="<<windowX<<'\n'<<"window.y="<<windowY<<'\n'
        <<"window.position="<<windowPosition<<'\n'<<"window.maximized="<<maximized<<'\n';
