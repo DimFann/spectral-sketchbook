@@ -1,0 +1,49 @@
+#include "Spectrogram.h"
+#include "TimeViewport.h"
+#include "EditHistory.h"
+#include "SpectralImport.h"
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <numbers>
+using namespace drawdaw;
+void check(bool ok,const char* message) {if(!ok) {std::cerr<<message<<'\n';std::exit(1);}}
+int main() {
+    TimeViewport view;view.pan(-200,400);check(view.start==1,"Drag left must reveal later time");
+    view.scroll(-100);check(view.start==0,"Time view must stop at zero");
+    check(view.zoom==1 && view.span()==2,"Default horizontal scale must remain two seconds at 1x");
+    view.start=10;view.setZoom(2);
+    check(view.span()==1 && view.timeAt(.5f)==11,"Right-side zoom must spread time while preserving view center");
+    view.setZoom(.5f);check(view.span()==4 && view.timeAt(.5f)==11,"Left-side zoom must compress time while preserving view center");
+    check(std::abs(view.normalizedX(view.timeAt(.37f))-.37f)<.00001f,"Zoomed time mapping must round-trip");
+    view.setZoom(1);check(view.start==10 && view.span()==2,"1x reset must restore the original scale around the same center");
+    view.setZoom(100);check(view.zoom==8,"Horizontal zoom must clamp at 8x");
+    view.start=0;view.setZoom(.01f);check(view.zoom==.125f && view.start==0,"Zooming out at the timeline start must not reveal negative time");
+    Spectrogram image;image.energy[132*image.width+10]=.5f;
+    EditHistory history;history.begin(image);
+    image.stamp(192,156,383,288,12,.5f,1,false,0,288,4,2);
+    check(image.seconds()>5 && image.width>Spectrogram::columns,"Drawing farther right must extend the clip");
+    check(image.at(10,132)==.5f && image.sample(5*Spectrogram::columnsPerSecond,132)>.5f,"Growing must preserve existing data and painted pitch/time");
+    history.commit(image);auto extended=image;
+    auto pcm=synthesize(image);check(pcm.size()==size_t(image.lengthSamples),"Playback must include the extended clip's last sample");
+    history.begin(image);image.truncateAfter(4*Spectrogram::sampleRate);history.commit(image);
+    check(image.lengthSamples==176400 && image.sample(5*Spectrogram::columnsPerSecond,132)==0,"Truncate after must delete the tail");
+    check(history.undo(image) && image==extended,"Undo truncate must restore duration and all data");
+    history.begin(image);image.truncateBefore(4*Spectrogram::sampleRate);history.commit(image);
+    check(image.lengthSamples==extended.lengthSamples-176400,"Truncate before must shorten by the exact sample count");
+    check(image.sample(Spectrogram::columnsPerSecond,132)>.4f,"Truncate before must shift retained material to zero");
+    check(history.undo(image) && image==extended,"Undo head trim must restore the complete clip");
+    check(history.undo(image) && image.width==Spectrogram::columns,"Undo growth must restore original dimensions");
+    check(history.redo(image) && image==extended,"Redo must restore the longer clip");
+    image.truncateBefore(image.lengthSamples);check(image.lengthSamples==0 && synthesize(image).empty(),"Truncating the whole clip must produce an empty clip");
+    for(float v:image.energy) check(v==0,"Empty clip must not retain hidden energy");
+    std::vector<float> source(22050);
+    for(size_t i=0;i<source.size();++i) source[i]=.02f*std::sin(2*std::numbers::pi*440*i/44100);
+    auto imported=analyzeAudio(source);check(imported.lengthSamples==int(source.size()),"Import analysis must preserve the exact sample count");
+    float strongest=0;int pitch=0;
+    for(int row=0;row<Spectrogram::rows;++row) {
+        float energy=imported.at(imported.width/2,row);if(energy>strongest) {strongest=energy;pitch=row;}
+    }
+    check(std::abs(pitch-132)<=2 && strongest>.05f,"Imported A4 must appear near the labeled A4 row");
+    std::cout<<"Timeline checks passed: growth, retained samples, trims, undo/redo, empty clips, import pitch/duration.\n";
+}

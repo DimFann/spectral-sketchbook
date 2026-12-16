@@ -1,0 +1,56 @@
+#pragma once
+#include "Spectrogram.h"
+#include <SDL3/SDL.h>
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <filesystem>
+
+namespace drawdaw {
+class AudioEngine {
+public:
+    AudioEngine();
+    ~AudioEngine();
+    void requestRender(const Spectrogram& image);
+    void installImport(std::vector<float> audio);
+    void seek(float seconds);
+    void toggle();
+    bool exportWav(const std::filesystem::path& path) const;
+    float duration() const {return float(pcm.load()->size())/Spectrogram::sampleRate;}
+    float contentDuration() const {return float(pcm.load()->contentEnd)/Spectrogram::sampleRate;}
+    unsigned renderedCount() const {return renderCount.load();}
+    float position() const { return float(cursor.load())/Spectrogram::sampleRate; }
+    bool available() const { return stream != nullptr; }
+    std::string error;
+    std::atomic<bool> playing{false}, loop{false}, rendering{false};
+    std::atomic<float> gain{0.65f};
+private:
+    struct RenderedAudio {
+        std::vector<float> samples;
+        int contentEnd=0;
+        explicit RenderedAudio(std::vector<float> data);
+        size_t size() const {return samples.size();}
+        bool empty() const {return samples.empty();}
+        float operator[](size_t index) const {return samples[index];}
+    };
+    static void SDLCALL feed(void*, SDL_AudioStream*, int, int);
+    SDL_AudioStream* stream = nullptr;
+    std::atomic<int> cursor{0};
+    std::atomic<std::shared_ptr<const RenderedAudio>> pcm;
+    std::atomic<unsigned> renderCount{0};
+    // Accessed exclusively by the SDL audio callback.
+    std::shared_ptr<const RenderedAudio> currentPcm,previousPcm;
+    int fadeRemaining=0;
+    float smoothedGain=0.65f;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::optional<Spectrogram> pending;
+    bool quit=false;
+    unsigned renderEpoch=0;
+    std::thread worker;
+};
+}

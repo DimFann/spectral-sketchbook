@@ -1,0 +1,41 @@
+#include "Preferences.h"
+#include "PitchViewport.h"
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+using namespace drawdaw;
+void check(bool ok,const char* message) {if(!ok) {std::cerr<<message<<'\n';std::exit(1);}}
+int main() {
+    auto directory=std::filesystem::temp_directory_path()/
+        ("drawdaw-preferences-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    check(std::filesystem::create_directory(directory),"Could not create temporary test directory");
+    auto path=directory/std::filesystem::path(u8"preferences-\u00e9.ini");
+    check(Preferences::load(path)==Preferences{},"Missing preferences must use defaults");
+    Preferences prefs;
+    prefs.drawBrush.radius=31.75f;prefs.drawBrush.softness=.1357f;prefs.drawBrush.pressureOpacity=false;
+    prefs.eraserBrush.radius=57;prefs.eraserBrush.softness=.978f;prefs.eraserBrush.pressureOpacity=true;
+    prefs.eraseTool=true;prefs.volume=.12345678f;prefs.loop=true;prefs.pitchBottom=73.2f;
+    prefs.timeZoom=2.75f;prefs.timeStart=1.2f;
+    prefs.windowWidth=1600;prefs.windowHeight=1000;prefs.windowX=-1500;prefs.windowY=100;
+    prefs.windowPosition=true;prefs.maximized=true;
+    std::string error;
+    check(prefs.save(path,error),"Could not save preferences");
+    check(Preferences::load(path)==prefs,"Preferences must survive exact round-trip including independent tools");
+    prefs.eraserBrush.pressureOpacity=false;prefs.drawBrush.pressureOpacity=true;prefs.volume=.75f;
+    prefs.drawBrush.radius=512;prefs.eraserBrush.radius=.5f;prefs.drawBrush.softness=2;
+    check(prefs.save(path,error),"Atomic overwrite of existing preferences failed");
+    check(Preferences::load(path)==prefs,"Replacement must restore the latest session settings");
+    {std::ofstream out(path);out<<"draw.radius=999\neraser.radius=-100\ndraw.softness=nan\neraser.softness=inf\n"
+        "volume=garbage\nloop=maybe\npitch_bottom=9999\nwindow.width=10\nwindow.height=0\n"
+        "draw.pressure_opacity=0\nunknown.future.preference=123\ninvalid line\n";}
+    auto safe=Preferences::load(path);
+    check(safe.drawBrush.radius==512 && safe.eraserBrush.radius==.5f,"Tool sizes must clamp to valid ranges");
+    check(safe.drawBrush.softness==.65f && safe.eraserBrush.softness==.65f,"Nonfinite values must use defaults");
+    check(safe.volume==.65f && !safe.loop && !safe.drawBrush.pressureOpacity,"Invalid values must not prevent valid preferences loading");
+    check(safe.pitchBottom==PitchViewport::maxBottom && safe.windowWidth==1024 && safe.windowHeight==720,"View and window ranges must clamp");
+    check(!prefs.save(directory/"missing"/"prefs.ini",error) && !error.empty(),"Save failure must report an error");
+    check(Preferences::load(path)==safe,"A failed save must leave existing preferences intact");
+    std::filesystem::remove(path);std::filesystem::remove(directory);
+    std::cout<<"Preferences checks passed: round-trip, overwrite, Unicode path, missing/malformed data, clamping, failed save.\n";
+}

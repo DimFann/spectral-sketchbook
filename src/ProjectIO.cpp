@@ -1,0 +1,112 @@
+#include "ProjectIO.h"
+#include <array>
+#include <bit>
+#include <chrono>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <cctype>
+#include <cstdint>
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+namespace drawdaw {
+namespace {
+constexpr std::array<char,8> magic{'S','S','K','P','R','O','J','\0'};
+constexpr uint32_t version=1;
+void u32(std::ostream& out,uint32_t v) {char b[]{char(v),char(v>>8),char(v>>16),char(v>>24)};out.write(b,4);}
+uint32_t u32(std::istream& in) {
+    std::array<unsigned char,4> b{};in.read(reinterpret_cast<char*>(b.data()),4);
+    if(!in) throw std::runtime_error("Incomplete project header.");
+    return uint32_t(b[0])|(uint32_t(b[1])<<8)|(uint32_t(b[2])<<16)|(uint32_t(b[3])<<24);
+}
+void floats(std::ostream& out,const std::vector<float>& values,bool grid) {
+    for(float v:values) if(!std::isfinite(v) || (grid && (v<0 || v>1))) throw std::runtime_error("Project contains invalid sample values.");
+    if constexpr(std::endian::native==std::endian::little)
+        out.write(reinterpret_cast<const char*>(values.data()),std::streamsize(values.size()*sizeof(float)));
+    else for(float v:values) u32(out,std::bit_cast<uint32_t>(v));
+}
+std::vector<float> floats(std::istream& in,size_t count,bool grid,ImportControl* control,float start,float range) {
+    std::vector<float> values(count);
+    for(size_t offset=0;offset<count;) {
+        if(control) control->checkpoint();
+        size_t n=std::min(size_t(16384),count-offset);
+        if constexpr(std::endian::native==std::endian::little)
+            in.read(reinterpret_cast<char*>(values.data()+offset),std::streamsize(n*sizeof(float)));
+        else for(size_t i=0;i<n;++i) values[offset+i]=std::bit_cast<float>(u32(in));
+        if(!in) throw std::runtime_error("Project sample data is incomplete.");
+        for(size_t i=offset;i<offset+n;++i) if(!std::isfinite(values[i]) || (grid && (values[i]<0 || values[i]>1)))
+            throw std::runtime_error("Project contains invalid sample values.");
+        offset+=n;if(control) control->report(start+range*float(offset)/std::max(size_t(1),count));
+    }
+    return values;
+}
+}
+bool isProjectPath(const std::string& path) {
+    auto dot=path.find_last_of('.');if(dot==std::string::npos) return false;
+    auto extension=path.substr(dot);
+    for(char& c:extension) c=char(std::tolower(static_cast<unsigned char>(c)));
+    return extension==".ssk";
+}
+bool saveProject(const std::filesystem::path& path,const Spectrogram& image,std::string& error) {
+    auto temp=path;temp+=".tmp-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    try {
+        bool source=image.sourcePcm && image.reference;
+        if(image.width<1 || image.energy.size()!=size_t(image.width)*Spectrogram::rows || image.lengthSamples<0 ||
+           image.sourceOffset<0 || image.sourceEnd<0 ||
+           (source && (image.sourcePcm->size()>size_t(std::numeric_limits<int>::max()) || size_t(image.sourceEnd)>image.sourcePcm->size() || image.reference->width<1 ||
+                       image.reference->energy.size()!=size_t(image.reference->width)*Spectrogram::rows)))
+            throw std::runtime_error("Invalid project dimensions or source range.");
+        std::ofstream out(temp,std::ios::binary|std::ios::trunc);
+        if(!out) throw std::runtime_error("Could not create project file at the selected location.");
+        out.write(magic.data(),magic.size());u32(out,version);u32(out,Spectrogram::sampleRate);u32(out,Spectrogram::rows);
+        u32(out,image.width);u32(out,image.lengthSamples);u32(out,source?1:0);
+        u32(out,image.sourceOffset);u32(out,source?image.sourceEnd:0);
+        u32(out,source?uint32_t(image.sourcePcm->size()):0);u32(out,source?image.reference->width:0);
+        floats(out,image.energy,true);
+        if(source) {floats(out,image.reference->energy,true);floats(out,*image.sourcePcm,false);}
+        out.close();if(!out) throw std::runtime_error("Could not finish writing the project file.");
+#ifdef _WIN32
+        if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("Could not replace the selected project file.");
+#else
+        std::filesystem::rename(temp,path);
+#endif
+        error.clear();return true;
+    } catch(const std::exception& e) {
+        error=e.what();std::error_code ignored;std::filesystem::remove(temp,ignored);return false;
+    }
+}
+ProjectResult loadProject(const std::filesystem::path& path,ImportControl* control) {
+    try {
+        if(control) {control->checkpoint();control->phase=ImportPhase::Reading;}
+        std::ifstream in(path,std::ios::binary);if(!in) throw std::runtime_error("Could not open the selected project file.");
+        std::array<char,8> signature{};in.read(signature.data(),signature.size());
+        if(signature!=magic) throw std::runtime_error("This file is not a Spectral Sketchbook project.");
+        if(u32(in)!=version) throw std::runtime_error("This project uses an unsupported format version.");
+        if(u32(in)!=Spectrogram::sampleRate || u32(in)!=Spectrogram::rows) throw std::runtime_error("Unsupported project sample rate or pitch layout.");
+        uint32_t width=u32(in),length=u32(in),flags=u32(in),offset=u32(in),end=u32(in),sourceCount=u32(in),referenceWidth=u32(in);
+        constexpr auto max=uint32_t(std::numeric_limits<int>::max());
+        if(!width || width>max || length>max || offset>max || end>max || sourceCount>max || referenceWidth>max || flags>1 ||
+           (flags && (!referenceWidth || !sourceCount || end>sourceCount)) ||
+           (!flags && (end || sourceCount || referenceWidth))) throw std::runtime_error("Invalid project dimensions or source range.");
+        uint64_t cells=uint64_t(width)*Spectrogram::rows,baseline=uint64_t(referenceWidth)*Spectrogram::rows;
+        if(cells>std::numeric_limits<size_t>::max()/sizeof(float) || baseline>std::numeric_limits<size_t>::max()/sizeof(float))
+            throw std::runtime_error("Project is too large for this platform.");
+        uint64_t expected=48+(cells+baseline+sourceCount)*sizeof(float);
+        if(std::filesystem::file_size(path)!=expected) throw std::runtime_error("Project size does not match its declared sample data.");
+        Spectrogram image;image.width=int(width);image.lengthSamples=int(length);image.sourceOffset=int(offset);image.sourceEnd=int(end);
+        image.energy=floats(in,size_t(cells),true,control,0,.35f);
+        if(flags) {
+            auto reference=std::make_shared<SpectralReference>();reference->width=int(referenceWidth);
+            reference->energy=floats(in,size_t(baseline),true,control,.35f,.25f);image.reference=std::move(reference);
+            image.sourcePcm=std::make_shared<const std::vector<float>>(floats(in,sourceCount,false,control,.6f,.25f));
+        }
+        if(control) {control->checkpoint();control->report(.85f);}
+        return {std::move(image),{}};
+    } catch(const ImportCancelled&) {return {{},{},true};}
+      catch(const std::exception& e) {return {{},e.what()};}
+}
+}
