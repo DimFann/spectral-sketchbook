@@ -1,0 +1,6 @@
+/build*/
+/tools/
+/imgui.ini
+*.wav
+*.mp3
+/analysis
