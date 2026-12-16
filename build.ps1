@@ -1,4 +1,4 @@
-param([switch]$Run, [string]$Config = 'Release')
+param([switch]$Run, [switch]$Publish, [string]$Config = 'Release')
 $ErrorActionPreference = 'Stop'
 $cmakeCommand = Get-Command cmake -ErrorAction SilentlyContinue
 if ($cmakeCommand) { $cmakeExe = $cmakeCommand.Source }
@@ -41,6 +41,12 @@ if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 & $cmakeExe --build "$PSScriptRoot/build" --config $Config --target RUN_TESTS
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+if ($Publish) {
+    $publishDir = Join-Path $PSScriptRoot 'publish'
+    New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $buildDir "$Config/SpectralSketchbook.exe") -Destination $publishDir -Force
+    Write-Host "Published distributable to $publishDir"
+}
 if ($Run) {
     Push-Location $PSScriptRoot
     try { & "$PSScriptRoot/build/$Config/SpectralSketchbook.exe" } finally { Pop-Location }

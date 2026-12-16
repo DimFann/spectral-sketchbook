@@ -29,6 +29,25 @@ From the repository root in PowerShell:
 
 The script configures and builds the Release application, runs the test suite, and starts the app. If CMake is not installed but Python is available, the script can use the Python CMake package; install it with `python -m pip install cmake`.
 
+To build and copy the distributable executable into `publish/`, run:
+
+```powershell
+.\build.ps1 -Publish
+```
+
+The script still runs the test suite, then writes `publish/SpectralSketchbook.exe`.
+
+## Drafting a release
+
+`VERSION` starts at `0.1`. From a clean checkout of the GitHub default branch, run one of:
+
+```powershell
+.\draf-release.ps1 -Minor
+.\draf-release.ps1 -Major
+```
+
+The script increments the version (`-Major` resets the minor number to zero), commits and pushes the version update, then creates a draft GitHub release with generated notes. It requires GitHub CLI (`gh`) authenticated with access to the repository.
+
 If the repository has moved or been renamed, the script preserves an outdated build directory as `build.backup-<unique-id>` and configures a fresh `build/`. You can delete the backup after the new build succeeds. The fresh configure downloads dependencies again.
 
 To run the steps separately:
