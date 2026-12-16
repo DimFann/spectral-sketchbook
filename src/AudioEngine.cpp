@@ -78,6 +78,7 @@ void SDLCALL AudioEngine::feed(void* data, SDL_AudioStream* stream, int addition
     int remaining=(additional+int(sizeof(float))-1)/int(sizeof(float));
     int pos=self.cursor.load();
     int end=audio->contentEnd;
+    bool stopPlayback=false;
     if(pos>=end) pos=self.playing && self.loop && end>0?0:end;
     while(remaining>0) {
         int n=std::min(remaining,int(buffer.size()));
@@ -86,7 +87,7 @@ void SDLCALL AudioEngine::feed(void* data, SDL_AudioStream* stream, int addition
             if(!self.playing) continue;
             if(pos>=end) {
                 if(self.loop && end>0) pos=0;
-                else {self.playing=false; continue;}
+                else {stopPlayback=true; continue;}
             }
             float sample=(*audio)[pos];
             if(self.fadeRemaining>0) {
@@ -102,6 +103,7 @@ void SDLCALL AudioEngine::feed(void* data, SDL_AudioStream* stream, int addition
         remaining-=n;
     }
     self.cursor=pos;
+    if(stopPlayback) self.playing=false;
 }
 bool AudioEngine::exportWav(const std::filesystem::path& path) const {
     auto audio=pcm.load();
