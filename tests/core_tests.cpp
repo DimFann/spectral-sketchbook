@@ -143,12 +143,12 @@ int main() {
     EditHistory phaseHistory;Spectrogram phased;
     phaseHistory.begin(phased);phased.energy[0]=.5f;phaseHistory.commit(phased);
     phased.phaseSeed=123;
-    check(phaseHistory.undo(phased) && phased.energy[0]==0 && phased.phaseSeed==123,"Undo paint must retain the current phase setting");
+    check(phaseHistory.undo(phased) && phased.energy[0]==0 && phased.phaseSeed==0,"Undo must restore document phase data");
     phased.phaseSeed=0;
-    check(phaseHistory.redo(phased) && phased.energy[0]==.5f && phased.phaseSeed==0,"Redo paint must retain a phase change made after Undo");
+    check(phaseHistory.redo(phased) && phased.energy[0]==.5f && phased.phaseSeed==123,"Redo must restore archived document phases");
     phaseHistory.begin(phased);phased.layerName="Renamed";phaseHistory.commit(phased);phased.phaseSeed=456;
-    check(phaseHistory.undo(phased) && phased.layerName!="Renamed" && phased.phaseSeed==456,"Undo renaming must preserve phase by identity");
-    check(phaseHistory.redo(phased) && phased.layerName=="Renamed" && phased.phaseSeed==456,"Redo renaming must preserve phase by identity");
+    check(phaseHistory.undo(phased) && phased.layerName!="Renamed" && phased.phaseSeed==123,"Undo must restore the saved document phase");
+    check(phaseHistory.redo(phased) && phased.layerName=="Renamed" && phased.phaseSeed==456,"Redo must restore the matching document phase");
     std::cout<<"History checks passed: transactions, Clear, erase, redo branching, no-op edits, capacity.\n";
     std::cout<<"DSP checks passed: pitch, duration, pressure, falloff, eraser, silence, limiter.\n";
 }

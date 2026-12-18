@@ -39,10 +39,15 @@ int main() {
         float y=height*(1-float(phased.rowForHz(440))/top);
         phased.stamp(40,y,400,height,2,0,.5f,false,0,top,0,2,{},12345);
         phased.stamp(100,y,400,height,2,0,.5f,false,0,top,0,2,{},54321);
+        phased.setSpectralMode(!spectrum);
+        check(phased.sourcePcm && phased.reference && !phased.reference->colors.empty(),"Converting randomized paint must retain audio and canvas colors");
         auto pcm=synthesize(phased);
         check(saveProject(path,phased,error),"Saving per-stroke phase failed");auto reopened=loadProject(path);
         check(reopened.image && *reopened.image==phased && synthesize(*reopened.image)==pcm,"Project must preserve exact stroke seeds and sound in both modes");
-        auto malformed=phased;malformed.phaseSeeds.pop_back();
+        check(reopened.image->reference->colors==phased.reference->colors && reopened.image->reference->gray==phased.reference->gray,"Project must preserve converted canvas colors");
+        auto malformed=phased;auto broken=std::make_shared<SpectralReference>(*phased.reference);broken->colors.pop_back();malformed.reference=broken;
+        check(!saveProject(path,malformed,error),"Malformed retained canvas colors must reject saving");
+        malformed=phased;malformed.phaseSeeds={1};
         check(!saveProject(path,malformed,error),"Malformed phase dimensions must reject saving");
     }
     auto invalid=image;invalid.energy[0]=std::numeric_limits<float>::quiet_NaN();

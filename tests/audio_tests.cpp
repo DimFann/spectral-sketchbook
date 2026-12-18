@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <fstream>
+#include <chrono>
 
 using namespace drawdaw;
 void check(bool ok,const char* message) {if(!ok) {std::cerr<<message<<'\n';std::exit(1);}}
@@ -54,6 +56,20 @@ int main() {
         audio.installImport(std::vector<float>(100,.1f));SDL_Delay(150);
         check(std::abs(audio.duration()-100.0f/Spectrogram::sampleRate)<.000001f && !audio.rendering,
               "An obsolete background render overwrote installed imported audio");
+        Spectrogram preserved;preserved.lengthSamples=24000;
+        preserved.stamp(40,100,400,300,3,0,.4f,false,233,466,0,2,{0,1,0},12345);
+        audio.gain=.63f;audio.requestRender(preserved);until([&]{return !audio.rendering;},"Pre-conversion audio did not render");
+        auto exact=*audio.samples();
+        auto directory=std::filesystem::temp_directory_path()/("sketchbook-mode-exports-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directory(directory);auto log=directory/"log.wav",linear=directory/"linear.wav";
+        check(audio.exportWav(log),"Pre-conversion WAV export failed");
+        preserved.setSpectralMode(true);audio.requestRender(preserved);until([&]{return !audio.rendering;},"Converted audio did not render");
+        check(*audio.samples()==exact && audio.exportWav(linear),"Mode switch must preserve published playback samples");
+        auto bytes=[](const std::filesystem::path& path) {std::ifstream in(path,std::ios::binary);return std::string((std::istreambuf_iterator<char>(in)),{});};
+        check(bytes(log)==bytes(linear),"Logarithmic and Linear WAV exports must be byte-identical after conversion");
+        preserved.setSpectralMode(false);audio.requestRender(preserved);until([&]{return !audio.rendering;},"Round-trip audio did not render");
+        check(*audio.samples()==exact,"Round-trip mode switch must preserve published playback samples");
+        std::filesystem::remove(log);std::filesystem::remove(linear);std::filesystem::remove(directory);
         Spectrogram painted;
         for(int x=0;x<80;++x) painted.energy[int(Spectrogram::rowForMidi(69))*painted.width+x]=.5f;
         audio.requestRender(painted);until([&]{return !audio.rendering;},"Painted content did not render");

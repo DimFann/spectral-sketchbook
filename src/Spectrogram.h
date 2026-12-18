@@ -19,10 +19,24 @@ struct ImportControl;
 struct SpectralReference {
     int width=0;
     std::vector<float> energy;
+    // Converted paint keeps its canvas colors independently of retained audio.
+    // Empty means a conventional neutral-gray imported source.
+    std::vector<WaveMix> colors;
+    std::vector<float> gray;
     float at(int x,int row) const {return x>=0 && x<width?energy[size_t(row)*width+x]:0;}
     float sample(float column,int row) const {
         if(column<0 || column>=width) return 0;
         int x=int(column);return std::lerp(at(x,row),at(x+1,row),column-x);
+    }
+    WaveMix colorAt(int x,int row) const {return colors.empty() || x<0 || x>=width?WaveMix{0,0,0}:colors[size_t(row)*width+x];}
+    WaveMix sampleColor(float column,int row) const {
+        if(column<0 || column>=width) return {0,0,0};
+        int x=int(column);return WaveMix::interpolate(colorAt(x,row),colorAt(x+1,row),column-x);
+    }
+    float grayAt(int x,int row) const {return x<0 || x>=width?0:gray.empty()?at(x,row):gray[size_t(row)*width+x];}
+    float sampleGray(float column,int row) const {
+        if(column<0 || column>=width) return 0;
+        int x=int(column);return std::lerp(grayAt(x,row),grayAt(x+1,row),column-x);
     }
 };
 // Rows ascend in pitch; UI flips them so high notes appear at the top.
@@ -53,11 +67,15 @@ struct Spectrogram {
     int rowCount() const {return spectralMode?spectrumRows:rows;}
     double rowFrequency(double row) const {return spectralMode?std::clamp(row,0.0,double(spectrumRows-1))*spectrumBinHz:frequency(row);}
     double rowForHz(double hz) const {return spectralMode?std::clamp(hz/spectrumBinHz,0.0,double(spectrumRows-1)):rowForFrequency(hz);}
-    void setSpectralMode(bool enabled);
+    void setSpectralMode(bool enabled,ImportControl* control=nullptr);
     uint32_t phaseSeed=0; // Zero aligns rows; nonzero gives stable random phases.
     // Optional per-cell stroke seeds. Empty grids retain the legacy layer seed.
     std::vector<uint32_t> phaseSeeds;
+    // Preserve the hash's original pitch row across frequency-grid conversions.
+    std::vector<uint32_t> phaseRows;
     uint32_t seedAt(int x,int row) const {return phaseSeeds.empty() || x<0 || x>=width?phaseSeed:phaseSeeds[size_t(row)*width+x];}
+    int phaseRowAt(int x,int row) const {return phaseRows.empty() || x<0 || x>=width?row:int(phaseRows[size_t(row)*width+x]);}
+    double phaseAt(int x,int row) const {return rowPhase(phaseRowAt(x,row),seedAt(x,row));}
     Spectrogram& layer(int index) {return index<=0?*this:layers.at(size_t(index-1));}
     const Spectrogram& layer(int index) const {return index<=0?*this:layers.at(size_t(index-1));}
     Spectrogram& selected() {return layer(std::clamp(selectedLayer,0,int(layers.size())));}

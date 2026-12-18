@@ -16,6 +16,7 @@ ImportedEdits inspectImportedEdits(const Spectrogram& image,ImportControl* contr
 std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,ImportControl* control) {
     const int count=image.lengthSamples;
     std::vector<float> output(count,0.0f);
+    if(filtered && std::none_of(image.energy.begin(),image.energy.end(),[](float value) {return value>0;})) return output;
     const auto sourceEnd=std::min<long long>(image.sourceEnd,static_cast<long long>(image.sourcePcm->size()));
     auto source=[&](int i) {
         long long sourceIndex=static_cast<long long>(image.sourceOffset)+i;

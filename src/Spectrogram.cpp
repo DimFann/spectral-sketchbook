@@ -30,7 +30,7 @@ double Spectrogram::rowForFrequency(double hz) {
 }
 void Spectrogram::clear() {
     std::fill(energy.begin(), energy.end(), 0.0f);
-    timbre.clear();phaseSeeds.clear();
+    timbre.clear();phaseSeeds.clear();phaseRows.clear();
     sourcePcm.reset();reference.reset();sourceOffset=0;sourceEnd=0;
 }
 float Spectrogram::sample(float column,int row) const {
@@ -53,9 +53,12 @@ WaveMix Spectrogram::blendColor(WaveMix existing,float previous,float next,float
 }
 bool Spectrogram::operator==(const Spectrogram& other) const {
     if(spectralMode!=other.spectralMode || layers!=other.layers || layerName!=other.layerName || layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed) return false;
-    if(phaseSeeds!=other.phaseSeeds) return false;
-    if(width!=other.width || lengthSamples!=other.lengthSamples || energy!=other.energy || sourcePcm!=other.sourcePcm ||
-       reference!=other.reference || sourceOffset!=other.sourceOffset || sourceEnd!=other.sourceEnd) return false;
+    if(phaseSeeds!=other.phaseSeeds || phaseRows!=other.phaseRows) return false;
+    if(width!=other.width || lengthSamples!=other.lengthSamples || energy!=other.energy ||
+       sourceOffset!=other.sourceOffset || sourceEnd!=other.sourceEnd) return false;
+    if(sourcePcm!=other.sourcePcm && (!sourcePcm || !other.sourcePcm || *sourcePcm!=*other.sourcePcm)) return false;
+    if(reference!=other.reference && (!reference || !other.reference || reference->width!=other.reference->width ||
+       reference->energy!=other.reference->energy || reference->colors!=other.reference->colors || reference->gray!=other.reference->gray)) return false;
     if(timbre.empty() && other.timbre.empty()) return true;
     if(timbre.size()==other.timbre.size() && !timbre.empty() && std::memcmp(timbre.data(),other.timbre.data(),timbre.size()*sizeof(WaveMix))==0) return true;
     for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x) if(colorAt(x,row)!=other.colorAt(x,row)) return false;
@@ -69,13 +72,21 @@ void Spectrogram::resizeWidth(int count) {
         nextPhases.assign(size_t(count)*rowCount(),phaseSeed);
         for(int row=0;row<rowCount();++row) std::copy_n(phaseSeeds.begin()+size_t(row)*width,std::min(width,count),nextPhases.begin()+size_t(row)*count);
     }
+    std::vector<uint32_t> nextPhaseRows;
+    if(!phaseRows.empty()) {
+        nextPhaseRows.resize(size_t(count)*rowCount());
+        for(int row=0;row<rowCount();++row) {
+            std::fill_n(nextPhaseRows.begin()+size_t(row)*count,count,uint32_t(row));
+            std::copy_n(phaseRows.begin()+size_t(row)*width,std::min(width,count),nextPhaseRows.begin()+size_t(row)*count);
+        }
+    }
     std::vector<WaveMix> nextTimbre;
     if(!timbre.empty()) {
         nextTimbre.assign(size_t(count)*rowCount(),{0,0,0});
         for(int row=0;row<rowCount();++row) std::copy_n(timbre.begin()+size_t(row)*width,std::min(width,count),nextTimbre.begin()+size_t(row)*count);
     }
     for(int row=0;row<std::min(rowCount(),int(energy.size()/width));++row) std::copy_n(energy.begin()+size_t(row)*width,std::min(width,count),next.begin()+size_t(row)*count);
-    width=count;energy=std::move(next);timbre=std::move(nextTimbre);phaseSeeds=std::move(nextPhases);
+    width=count;energy=std::move(next);timbre=std::move(nextTimbre);phaseSeeds=std::move(nextPhases);phaseRows=std::move(nextPhaseRows);
 }
 void Spectrogram::truncateAfter(int cut) {
     for(auto& l:layers) l.truncateAfter(cut);
@@ -89,6 +100,12 @@ void Spectrogram::truncateAfter(int cut) {
         auto next=std::make_shared<SpectralReference>();next->width=width;next->energy.resize(energy.size());
         for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x)
             next->energy[size_t(row)*width+x]=float(x)/columnsPerSecond<seconds()?reference->at(x,row):0;
+        if(!reference->colors.empty()) {
+            next->colors.resize(next->energy.size());next->gray.resize(next->energy.size());
+            for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x) if(float(x)/columnsPerSecond<seconds()) {
+                next->colors[size_t(row)*width+x]=reference->colorAt(x,row);next->gray[size_t(row)*width+x]=reference->grayAt(x,row);
+            }
+        }
         reference=std::move(next);
     }
 }
@@ -112,11 +129,23 @@ void Spectrogram::truncateBefore(int cut) {
         for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x)
             next.phaseSeeds[size_t(row)*next.width+x]=seedAt(int(std::round(x+offset)),row);
     }
+    if(!phaseRows.empty()) {
+        next.phaseRows.resize(next.energy.size());
+        for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x)
+            next.phaseRows[size_t(row)*next.width+x]=uint32_t(phaseRowAt(int(std::round(x+offset)),row));
+    }
     next.sourcePcm=sourcePcm;next.sourceOffset=sourceOffset+cut;next.sourceEnd=sourceEnd;
     if(reference) {
         auto baseline=std::make_shared<SpectralReference>();baseline->width=next.width;baseline->energy.resize(next.energy.size());
         for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x)
             baseline->energy[size_t(row)*next.width+x]=next.lengthSamples?reference->sample(x+offset,row):0;
+        if(!reference->colors.empty()) {
+            baseline->colors.resize(baseline->energy.size());baseline->gray.resize(baseline->energy.size());
+            for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x) if(next.lengthSamples) {
+                baseline->colors[size_t(row)*next.width+x]=reference->sampleColor(x+offset,row);
+                baseline->gray[size_t(row)*next.width+x]=reference->sampleGray(x+offset,row);
+            }
+        }
         next.reference=std::move(baseline);
     }
     if(!next.timbre.empty() && next.reference && next.sourcePcm) {
@@ -157,15 +186,17 @@ bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft,
         if(!erase && opacity>=minimumEnergy && paintedAt(col,row)>0 && (opacity>=previous || previousColor!=colorAt(col,row))) {
             if(phaseSeeds.empty() && strokeSeed!=phaseSeed) phaseSeeds.assign(energy.size(),phaseSeed);
             if(!phaseSeeds.empty()) {auto& seed=phaseSeeds[size_t(row)*width+col];changed|=seed!=strokeSeed;seed=strokeSeed;}
+            if(!phaseRows.empty()) {auto& origin=phaseRows[size_t(row)*width+col];changed|=origin!=uint32_t(row);origin=uint32_t(row);}
         }
         if(!erase && raster.pressure>0 && v>0) lengthSamples=std::max(lengthSamples,int(std::ceil(float(col)/columnsPerSecond*sampleRate))+1);
     });
     return changed || width!=previousWidth || lengthSamples!=previousLength;
 }
-void Spectrogram::setSpectralMode(bool enabled) {
+void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
+    if(control) {control->checkpoint();control->phase=ImportPhase::Rendering;}
     if(spectralMode==enabled) return;
     if(!reference && std::none_of(energy.begin(),energy.end(),[](float value) {return value>0;})) {
-        spectralMode=enabled;energy.assign(size_t(width)*rowCount(),0);timbre.clear();phaseSeeds.clear();return;
+        spectralMode=enabled;energy.assign(size_t(width)*rowCount(),0);timbre.clear();phaseSeeds.clear();phaseRows.clear();return;
     }
     const bool oldMode=spectralMode;
     const int oldRows=rowCount(),newRows=enabled?spectrumRows:rows;
@@ -173,6 +204,7 @@ void Spectrogram::setSpectralMode(bool enabled) {
     auto convert=[&](const std::vector<float>& source,int sourceWidth) {
         std::vector<float> target(size_t(newRows)*sourceWidth,0);
         for(int row=enabled?1:0;row<newRows;++row) {
+            if(control) control->checkpoint();
             double low=enabled?(row-.5)*spectrumBinHz:frequency(std::max(0.0,row-.5));
             double high=enabled?(row+.5)*spectrumBinHz:frequency(std::min(double(rows-1),row+.5));
             int first=std::clamp(int(std::floor(oldRow(low))),0,oldRows-1);
@@ -182,38 +214,47 @@ void Spectrogram::setSpectralMode(bool enabled) {
         }
         return target;
     };
-    std::vector<uint32_t> convertedPhases;
-    if(!phaseSeeds.empty()) {
-        convertedPhases.assign(size_t(newRows)*width,phaseSeed);
-        for(int row=enabled?1:0;row<newRows;++row) {
-            double low=enabled?(row-.5)*spectrumBinHz:frequency(std::max(0.0,row-.5));
-            double high=enabled?(row+.5)*spectrumBinHz:frequency(std::min(double(rows-1),row+.5));
-            int first=std::clamp(int(std::floor(oldRow(low))),0,oldRows-1),last=std::clamp(int(std::ceil(oldRow(high))),0,oldRows-1);
-            for(int x=0;x<width;++x) {
-                int strongest=first;for(int r=first+1;r<=last;++r) if(at(x,r)>at(x,strongest)) strongest=r;
-                convertedPhases[size_t(row)*width+x]=seedAt(x,strongest);
-            }
+    // Preserve the rendered signal before changing the painting model. Only
+    // additions after this conversion are synthesized using the new model.
+    bool retained=sourcePcm && reference;
+    auto edits=retained?inspectImportedEdits(*this,control):ImportedEdits{};
+    auto preserved=retained && !edits.additions && !edits.reductions?sourcePcm:
+        std::make_shared<const std::vector<float>>(synthesizeLayer(*this,control));
+    if(control) {control->checkpoint();control->phase=ImportPhase::Analyzing;}
+    int preservedOffset=retained && !edits.additions && !edits.reductions?sourceOffset:0;
+    int preservedEnd=retained && !edits.additions && !edits.reductions?sourceEnd:lengthSamples;
+    bool colored=!retained || !timbre.empty() || (reference && !reference->colors.empty());
+    std::vector<WaveMix> canvasColors;
+    std::vector<float> canvasGray;
+    if(colored) {
+        canvasColors.resize(energy.size());canvasGray.resize(energy.size());
+        for(int row=0;row<oldRows;++row) for(int x=0;x<width;++x) {
+            if(control && x==0) control->checkpoint();
+            float base=retained?reference->at(x,row):0;
+            float ratio=base>0?std::min(at(x,row),base)/base:0;
+            auto added=colorAt(x,row),original=retained?reference->colorAt(x,row).scaled(ratio):WaveMix{0,0,0};
+            canvasColors[size_t(row)*width+x]={added.r+original.r,added.g+original.g,added.b+original.b};
+            canvasGray[size_t(row)*width+x]=retained?reference->grayAt(x,row)*ratio:0;
         }
     }
     auto converted=convert(energy,width);
-    std::vector<WaveMix> convertedColors;
-    if(!timbre.empty()) {
-        convertedColors.resize(size_t(newRows)*width);
+    auto baseline=std::make_shared<SpectralReference>();baseline->width=width;baseline->energy=converted;
+    if(colored) {
+        baseline->colors.resize(converted.size());baseline->gray=convert(canvasGray,width);
         for(int channel=0;channel<3;++channel) {
-            std::vector<float> component(timbre.size());
-            for(size_t i=0;i<timbre.size();++i) component[i]=channel==0?timbre[i].r:channel==1?timbre[i].g:timbre[i].b;
+            if(control) control->checkpoint();
+            std::vector<float> component(canvasColors.size());
+            for(size_t i=0;i<component.size();++i) component[i]=channel==0?canvasColors[i].r:channel==1?canvasColors[i].g:canvasColors[i].b;
             auto values=convert(component,width);
             for(size_t i=0;i<values.size();++i) {
-                if(channel==0) convertedColors[i].r=values[i];else if(channel==1) convertedColors[i].g=values[i];else convertedColors[i].b=values[i];
+                if(channel==0) baseline->colors[i].r=values[i];else if(channel==1) baseline->colors[i].g=values[i];else baseline->colors[i].b=values[i];
             }
         }
     }
-    if(reference) reference=std::make_shared<const SpectralReference>(SpectralReference{reference->width,convert(reference->energy,reference->width)});
-    energy=std::move(converted);timbre=std::move(convertedColors);phaseSeeds=std::move(convertedPhases);spectralMode=enabled;
-    if(!timbre.empty()) for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x) {
-        auto& color=timbre[size_t(row)*width+x];float amplitude=paintedAt(x,row),peak=std::max({color.r,color.g,color.b});
-        if(amplitude<=0) color={0,0,0};else if(peak<=0) color={0,0,amplitude};else if(peak>amplitude) color=color.scaled(amplitude/peak);
-    }
+    if(control) control->checkpoint();
+    energy=std::move(converted);timbre.clear();phaseSeed=0;phaseSeeds.clear();phaseRows.clear();spectralMode=enabled;
+    sourcePcm=std::move(preserved);sourceOffset=preservedOffset;sourceEnd=preservedEnd;reference=std::move(baseline);
+    if(control) {control->phase=ImportPhase::Complete;control->report(1);}
 }
 namespace {
 void finishRange(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control) {
@@ -251,8 +292,8 @@ void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,b
             if(!image.phaseSeeds.empty()) {
                 int x=int(std::floor(column));float fraction=column-x;
                 float a=image.paintedAt(x,row)*(1-fraction),b=image.paintedAt(x+1,row)*fraction;
-                if(a+b>0) rotation=(a*std::polar(1.0f,float(2*std::numbers::pi*Spectrogram::rowPhase(row,image.seedAt(x,row))))+
-                    b*std::polar(1.0f,float(2*std::numbers::pi*Spectrogram::rowPhase(row,image.seedAt(x+1,row)))))/(a+b);
+                if(a+b>0) rotation=(a*std::polar(1.0f,float(2*std::numbers::pi*image.phaseAt(x,row)))+
+                    b*std::polar(1.0f,float(2*std::numbers::pi*image.phaseAt(x+1,row))))/(a+b);
                 phase-=2*std::numbers::pi*Spectrogram::rowPhase(row,image.phaseSeed);
             }
             if(row==n/2) bins[row]={amplitude*n*(image.phaseSeeds.empty()?float(std::cos(phase)):(std::polar(1.0f,float(phase))*rotation).real()),0};
@@ -295,10 +336,11 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
         std::vector<Rotation> rotations;
         if(!image.phaseSeeds.empty()) {
             rotations.resize(size_t(image.width)+1);
-            uint32_t lastSeed=0;Rotation last{};bool haveLast=false;
+            uint32_t lastSeed=0;int lastRow=-1;Rotation last{};bool haveLast=false;
             for(int x=0;x<=image.width;++x) {
                 auto seed=image.seedAt(x,row);
-                if(!haveLast || seed!=lastSeed) {double cycle=Spectrogram::rowPhase(row,seed);last={std::sin(2*std::numbers::pi*cycle),std::cos(2*std::numbers::pi*cycle),cycle};lastSeed=seed;haveLast=true;}
+                int origin=image.phaseRowAt(x,row);
+                if(!haveLast || seed!=lastSeed || origin!=lastRow) {double cycle=image.phaseAt(x,row);last={std::sin(2*std::numbers::pi*cycle),std::cos(2*std::numbers::pi*cycle),cycle};lastSeed=seed;lastRow=origin;haveLast=true;}
                 rotations[size_t(x)]=last;
             }
         }
@@ -381,7 +423,7 @@ std::vector<float> SynthesisCache::renderLayer(const Spectrogram& image) {
     int firstColumn=std::max(before.width,image.width),lastColumn=-1;
     for(int row=0;row<image.rowCount();++row) {
         for(int x=0;x<std::max(before.width,image.width);++x) {
-            if(before.at(x,row)==image.at(x,row) && before.colorAt(x,row)==image.colorAt(x,row) && (before.seedAt(x,row)==image.seedAt(x,row) || (before.paintedAt(x,row)==0 && image.paintedAt(x,row)==0))) continue;
+            if(before.at(x,row)==image.at(x,row) && before.colorAt(x,row)==image.colorAt(x,row) && (before.phaseAt(x,row)==image.phaseAt(x,row) || (before.paintedAt(x,row)==0 && image.paintedAt(x,row)==0))) continue;
             firstColumn=std::min(firstColumn,x);lastColumn=std::max(lastColumn,x);
         }
     }

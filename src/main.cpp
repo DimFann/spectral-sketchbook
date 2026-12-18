@@ -506,12 +506,26 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     std::optional<bool> pendingDrawingMode;
     int conversionLayer=0;
     bool conversionDontShowDraft=false;
+    std::future<ProjectResult> conversionJob;
+    std::shared_ptr<ImportControl> conversionControl;
+    int conversionJobLayer=0;
+    bool exitAfterConversion=false,smokeConversionProgress=false,conversionProgressVisible=false;
+    auto editingBusy=[&] {return importJob.valid() || conversionJob.valid();};
     auto applyDrawingMode=[&](int index,bool spectral) {
-        if(index<0 || index>=image.layerCount() || image.layer(index).spectralMode==spectral) return;
-        pointer.finish(audio,image);pointer.history.begin(image);
-        image.layer(index).setSpectralMode(spectral);
-        pointer.view.setLinear(image.selected().spectralMode);
-        if(pointer.history.commit(image)) audio.requestRender(image);
+        if(editingBusy() || index<0 || index>=image.layerCount() || image.layer(index).spectralMode==spectral) return;
+        pointer.finish(audio,image);pointer.down=false;pointer.spaceHeld=false;
+        conversionJobLayer=index;conversionControl=std::make_shared<ImportControl>();conversionProgressVisible=false;
+        status="Converting drawing mode...";
+        // Document writes are blocked until this worker completes. Copy the
+        // isolated layer on the worker too, so large snapshots don't stall UI.
+        conversionJob=std::async(std::launch::async,[source=&image.layer(index),spectral,control=conversionControl] {
+            try {
+                control->checkpoint();Spectrogram converted=*source;converted.layers.clear();
+                converted.setSpectralMode(spectral,control.get());control->checkpoint();
+                return ProjectResult{std::move(converted),{}};
+            } catch(const ImportCancelled&) {return ProjectResult{{},{},true};}
+              catch(const std::exception& error) {return ProjectResult{{},error.what()};}
+        });
     };
     int smokeProjectStage=0,smokeProjectFrame=0;
     bool smokeProjectVerified=false,smokeLayersVerified=false;
@@ -529,7 +543,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     std::optional<Spectrogram> smokeBeforeTimbre,smokeColored;
     auto startImport=[&](const std::string& path,bool project=false) {
         if(!project && !isAudioImportPath(path)) {status="Drop an MP3, WAV, or .ssk project file.";return false;}
-        if(importJob.valid() || picker.busy() || encoder) {status="A file operation is already in progress. Try again when it finishes.";return false;}
+        if(editingBusy() || picker.busy() || encoder) {status="A file operation is already in progress. Try again when it finishes.";return false;}
         pointer.finish(audio,image);status="Importing audio into editable spectrogram...";
         pointer.down=false;pointer.pen=false;pointer.activePen=0;pointer.spaceHeld=false;
         pointer.modifiers=SDL_KMOD_NONE;
@@ -548,7 +562,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(saveThenContinue) {saveThenContinue=false;applyPending();}
     };
     auto saveDocument=[&](bool as) {
-        if(importJob.valid() || picker.busy()) return;
+        if(editingBusy() || picker.busy()) return;
         pointer.finish(audio,image);
         if(as || projectFile.empty()) picker.show(window,FileAction::SaveProject);
         else saveNow(projectFile);
@@ -567,7 +581,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     };
     auto requestAction=[&](DocumentAction action,std::string path=std::string{}) {
         if(pendingDrawingMode) {pendingDrawingMode.reset();conversionDontShowDraft=false;}
-        if(picker.busy() || (encoder && action!=DocumentAction::Exit) || pendingAction!=DocumentAction::None) return;
+        if(editingBusy() || picker.busy() || (encoder && action!=DocumentAction::Exit) || pendingAction!=DocumentAction::None) return;
         pointer.finish(audio,image);pendingAction=action;pendingOpenPath=std::move(path);
         if(!dirty()) applyPending();
     };
@@ -631,12 +645,12 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     auto dispatch=[&](const SDL_Event& e) {
         PenHistory::Packet penPacket;
         if(penHistory.take(e,penPacket)) {
-            pointer.historyPacket(penPacket,!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel),
+            pointer.historyPacket(penPacket,!editingBusy() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel),
                                   image,canvas,activeBrush(),audio);
             return;
         }
         if(e.type>=SDL_EVENT_DROP_FILE && e.type<=SDL_EVENT_DROP_POSITION) {
-            if(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy()) {if(e.type==SDL_EVENT_DROP_COMPLETE) draggingFile=false;return;}
+            if(editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy()) {if(e.type==SDL_EVENT_DROP_COMPLETE) draggingFile=false;return;}
             if(e.drop.windowID && e.drop.windowID!=SDL_GetWindowID(window)) return;
             if(e.type==SDL_EVENT_DROP_BEGIN) {draggingFile=true;dropSelected=false;}
             else if(e.type==SDL_EVENT_DROP_POSITION) draggingFile=true;
@@ -660,6 +674,10 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             for(int i=0;i<3;++i) if(i!=captureToolHotkey && toolHotkeys[size_t(i)]==binding) reserved=true;
             if(reserved) hotkeyMessage="That shortcut is reserved or already assigned.";
             else {toolHotkeys[size_t(captureToolHotkey)]=binding;captureToolHotkey=-1;}
+            return;
+        }
+        if(conversionJob.valid()) {
+            if(e.type==SDL_EVENT_KEY_DOWN && e.key.key==SDLK_ESCAPE && !e.key.repeat) conversionControl->cancelRequested=true;
             return;
         }
         if(importJob.valid()) {
@@ -1143,6 +1161,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         while(SDL_PollEvent(&e)) {
             if(e.type==SDL_EVENT_QUIT) {
                 if(smoke) running=false;
+                else if(conversionJob.valid()) {conversionControl->cancelRequested=true;exitAfterConversion=true;}
                 else if(importJob.valid()) {importControl->cancelRequested=true;exitAfterImport=true;}
                 else requestAction(DocumentAction::Exit);
             }
@@ -1256,7 +1275,8 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 }
             }
         }
-        if(smoke && smokeLayersVerified && !smokeModesVerified) {
+        if(smoke && conversionJob.valid() && smokeModeFrame>=0) ++smokeModeFrame;
+        if(smoke && smokeLayersVerified && !smokeModesVerified && !conversionJob.valid()) {
             auto verify=[&](bool ok,const char* message) {if(!ok) {SDL_Log("%s",message);result=12;running=false;}};
             auto penTap=[&](const Rect& control,bool down) {
                 SDL_Event tap{};tap.type=down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP;tap.ptouch.which=777;tap.ptouch.windowID=SDL_GetWindowID(window);
@@ -1332,6 +1352,22 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if((!choice->error.empty() || choice->path.empty()) && choice->action==FileAction::SaveProject) {
                 saveThenContinue=false;pendingAction=DocumentAction::None;pendingOpenPath.clear();
             }
+        }
+        if(conversionProgressVisible && conversionJob.valid() && conversionJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            auto converted=conversionJob.get();
+            if(converted.cancelled || conversionControl->cancelRequested) status="Mode conversion cancelled. Existing canvas and sound preserved.";
+            else if(!converted.image) status="Mode conversion failed: "+converted.error;
+            else {
+                pointer.history.begin(image);
+                auto& target=image.layer(conversionJobLayer);
+                auto children=std::move(target.layers);int selection=image.selectedLayer;
+                target=std::move(*converted.image);target.layers=std::move(children);image.selectedLayer=selection;
+                pointer.view.setLinear(image.selected().spectralMode);
+                if(pointer.history.commit(image)) audio.requestRender(image);
+                status="Drawing mode converted. Existing sound preserved.";
+            }
+            pointer.down=false;pointer.pen=false;pointer.activePen=0;pointer.modifiers=SDL_GetModState();
+            if(exitAfterConversion) {exitAfterConversion=false;requestAction(DocumentAction::Exit);}
         }
         if(importJob.valid() && importJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             auto imported=importJob.get();
@@ -1626,14 +1662,14 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             // BeginMainMenuBar used the outer padding for its text baseline.
             // Align labels with the smaller, inset slider row instead.
             ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset=ImGui::GetStyle().FramePadding.y;
-            ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+            ImGui::BeginDisabled(editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
             if(ImGui::BeginMenu("File")) {
                 if(ImGui::MenuItem("New","Ctrl+N",false,!encoder)) requestAction(DocumentAction::New);
                 if(ImGui::MenuItem("Save","Ctrl+S")) saveDocument(false);
                 if(ImGui::MenuItem("Save As...","Ctrl+Shift+S")) saveDocument(true);
                 if(ImGui::MenuItem("Open...","Ctrl+O",false,!encoder)) requestAction(DocumentAction::Open);
                 ImGui::Separator();
-                bool transferReady=!audio.rendering && !pointer.stroke && !encoder && !picker.busy() && !importJob.valid();
+                bool transferReady=!audio.rendering && !pointer.stroke && !encoder && !picker.busy() && !editingBusy();
                 if(ImGui::BeginMenu("Export",transferReady)) {
                     if(ImGui::MenuItem("WAV...")) picker.show(window,FileAction::ExportWav);
                     if(ImGui::MenuItem("MP3 (320 kbps)...")) picker.show(window,FileAction::ExportMp3);
@@ -1727,7 +1763,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(title!=titleCache) {SDL_SetWindowTitle(window,title.c_str());titleCache=std::move(title);}
         const ImGuiID dockspace=ImGui::GetID("SketchbookDockSpace");
         ToolToolbar::migrateLegacyDock();
-        auto panelViewport=toolToolbar.draw(*vp,showToolsPanel,!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy(),[&](bool horizontal) {
+        auto panelViewport=toolToolbar.draw(*vp,showToolsPanel,!editingBusy() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy(),[&](bool horizontal) {
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{0,0});
             constexpr std::array order={1,2,0};
             for(int position=0;position<3;++position) {
@@ -1768,7 +1804,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::DockBuilderDockWindow("Waveform",waveformDock);ImGui::DockBuilderFinish(dockspace);
             }
         }
-        panelDocking.beginFrame(dockspace,!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy());
+        panelDocking.beginFrame(dockspace,!editingBusy() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy());
         ImGui::DockSpaceOverViewport(dockspace,&panelViewport);
         if(showBrushPanel) {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,4});ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,2});
@@ -1776,7 +1812,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(ImGui::Begin("Brush",&showBrushPanel)) {
                 ImGui::Dummy({0,6});
                 ImGui::BeginChild("##brush-contents",{0,0});
-                ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+                ImGui::BeginDisabled(editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
                 auto& brush=activeBrush();
                 // Compact shape swatch; the canvas predictor below also includes grid/compositing.
                 ImVec2 preview=ImGui::GetCursorScreenPos();
@@ -1822,7 +1858,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(ImGui::Begin("Waveform",&showWaveformPanel)) {
                 ImGui::Dummy({0,6});
                 ImGui::BeginChild("##waveform-contents",{0,0});
-                ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+                ImGui::BeginDisabled(editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
                 ImGui::BeginDisabled(image.selected().spectralMode);
                 if(drawWavePicker(drawBrush.wave,colorPickerControl,waveformControl)) pointer.finish(audio,image);
                 ImGui::EndDisabled();
@@ -1846,7 +1882,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::SetNextWindowSizeConstraints({180,180},{FLT_MAX,FLT_MAX});
             if(ImGui::Begin("Layers",&showLayersPanel)) {
                 ImGui::Dummy({0,6});
-                ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+                ImGui::BeginDisabled(editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
                 bool revealSelected=revealedLayer!=image.selected().layerIdentity;revealedLayer=image.selected().layerIdentity;
                 float listHeight=std::max(50.0f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeight()-ImGui::GetStyle().ItemSpacing.y);
                 if(ImGui::BeginChild("##paint-layers",{-1,listHeight})) {
@@ -1912,7 +1948,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                         bool changed=ImGui::SliderFloat("##volume",&volume,0,200,"%.0f%%");
                         layerVolumeControls[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
                         if(ImGui::IsItemActivated()) {pointer.finish(audio,image);pointer.history.begin(image);}
-                        if(changed) {layer.layerGain=volume*.01f;audio.requestRender(image);}
+                        if(changed && layer.layerGain!=volume*.01f) {layer.layerGain=volume*.01f;audio.requestRender(image);}
                         if(ImGui::IsItemDeactivatedAfterEdit()) pointer.history.commit(image);
                         ImGui::SameLine(0,6);ImGui::TextUnformatted("+");
                         ImGui::SetCursorScreenPos(card.min);
@@ -1956,7 +1992,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{10,5});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{2,8});
         ImGui::Begin("Canvas",nullptr,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoScrollbar);
-        ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+        ImGui::BeginDisabled(editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
         ImGui::TextColored({0.38f,0.89f,0.79f,1},"SPECTRAL SKETCHBOOK");
         ImGui::SameLine();ImGui::TextDisabled("- %s%s - %.2f s / %.0f kHz / MP3 320 kbps",documentName.c_str(),documentModified?" *":"",audio.contentDuration(),Spectrogram::sampleRate/1000.0);
         if(draggingFile) ImGui::GetForegroundDrawList()->AddText({vp->WorkPos.x+20,vp->WorkPos.y+175},ink,"Drop MP3 / WAV to import, or .ssk to open");
@@ -2026,7 +2062,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(suppressConversionWarning) applyDrawingMode(image.selectedLayer,drawingMode==1);
             else {conversionLayer=image.selectedLayer;pendingDrawingMode=drawingMode==1;conversionDontShowDraft=false;}
         }
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Notes: musical pitch scale and waveform overtones. Spectrum: linear Hz and direct FFT-bin energy, without added waveform harmonics. Existing paint is converted by frequency; Undo restores it.");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Notes: musical pitch scale and waveform overtones. Spectrum: linear Hz and direct FFT-bin energy, without added waveform harmonics. Existing sound is retained exactly; only new paint uses the selected mode. Undo restores the previous canvas.");
         auto spectrum=spectrumView.snapshot();
         ImGui::PopStyleVar(2);
         ImVec2 origin=ImGui::GetCursorScreenPos();
@@ -2067,7 +2103,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         auto* dl=ImGui::GetWindowDrawList();
         if(smoke && smokeProjectVerified && smokeDefaultScaleVerified && smokeDockStage<82) pointer.time.start=-pointer.time.span()*.25f;
         auto& view=pointer.view;
-        const bool canvasInteractive=!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None &&
+        const bool canvasInteractive=!editingBusy() && !pendingDrawingMode && pendingAction==DocumentAction::None &&
             !saveThenContinue && !picker.busy() &&
             !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel);
         ImGui::GetIO().MouseDrawCursor=false;
@@ -2266,7 +2302,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         dl->AddText({endButtonControl.max.x+12,transportOrigin.y+4},muted,playbackTime);
         ImGui::EndDisabled();ImGui::PopStyleVar();
         ImGui::SetCursorScreenPos({origin.x,transportOrigin.y+transportRowHeight+8});
-        ImGui::BeginDisabled(importJob.valid() || picker.busy());
+        ImGui::BeginDisabled(editingBusy() || picker.busy());
         auto truncate=[&](bool before) {
             pointer.finish(audio,image);pointer.history.begin(image);
             int cut=int(std::round(audio.position()*Spectrogram::sampleRate));
@@ -2348,7 +2384,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(!pendingDrawingMode) ImGui::CloseCurrentPopup();
             else {
                 ImGui::Text("Convert %s to %s mode?",image.layer(conversionLayer).layerName.c_str(),*pendingDrawingMode?"Spectrum":"Notes");
-                ImGui::Spacing();ImGui::TextWrapped("This is a visually destructive conversion. Switching back will not restore the original appearance.");
+                ImGui::Spacing();ImGui::TextWrapped("This is a visually destructive conversion. Switching back will not restore the original appearance. Existing audio is preserved exactly; new strokes use the selected mode.");
                 ImGui::TextWrapped("Undo can restore the original only while this change remains in history.");
                 ImGui::Spacing();ImGui::Checkbox("Don't show this again",&conversionDontShowDraft);
                 conversionSuppressControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
@@ -2361,6 +2397,23 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::SameLine();bool cancel=ImGui::Button("Cancel",{90,0});
                 conversionCancelControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};ImGui::SetItemDefaultFocus();
                 if(cancel || ImGui::IsKeyPressed(ImGuiKey_Escape)) {pendingDrawingMode.reset();conversionDontShowDraft=false;ImGui::CloseCurrentPopup();}
+            }
+            ImGui::EndPopup();
+        }
+        if(conversionJob.valid() && !ImGui::IsPopupOpen("Converting drawing mode")) ImGui::OpenPopup("Converting drawing mode");
+        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Always,{.5f,.5f});
+        ImGui::SetNextWindowSize({420,0},ImGuiCond_Always);
+        if(ImGui::BeginPopupModal("Converting drawing mode",nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove)) {
+            if(!conversionJob.valid()) ImGui::CloseCurrentPopup();
+            else {
+                if(!ImGui::GetCurrentWindow()->Hidden) conversionProgressVisible=true;
+                bool cancelling=conversionControl->cancelRequested;
+                ImGui::TextUnformatted(cancelling?"Cancelling conversion...":conversionControl->phase==ImportPhase::Rendering?"Preserving existing sound...":"Converting canvas and colors...");
+                ImGui::ProgressBar(-float(ImGui::GetTime()),{-1,0},"Working...");
+                ImGui::BeginDisabled(cancelling);
+                if(ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) conversionControl->cancelRequested=true;
+                ImGui::EndDisabled();
+                ImGui::TextWrapped("Existing canvas and sound remain unchanged until conversion finishes.");
             }
             ImGui::EndPopup();
         }
@@ -2420,6 +2473,10 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(smoke && smokeDockStage==115) {
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-layer-hidden.bmp");SDL_DestroySurface(shot);}
         }
+        auto* conversionWindow=ImGui::FindWindowByName("Converting drawing mode");
+        if(smoke && conversionJob.valid() && conversionWindow && conversionWindow->Active && !conversionWindow->Hidden && !smokeConversionProgress) {
+            if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-mode-conversion-progress.bmp");SDL_DestroySurface(shot);smokeConversionProgress=true;}
+        }
         if(smoke && importJob.valid() && smokeCancelStage==2 && !smokeImportCaptured) {
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-import.bmp");SDL_DestroySurface(shot);smokeImportCaptured=true;}
         }
@@ -2457,7 +2514,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                              frames==159?"smoke-wave-sine.bmp":frames==162?"smoke-wave-square.bmp":"smoke-timbre.bmp";
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,name);SDL_DestroySurface(shot);}
         }
-        if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && smokeDefaultScaleVerified && smokeLayersVerified && smokeModesVerified && smokeDockVerified && !audio.rendering) {
+        if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && smokeDefaultScaleVerified && smokeLayersVerified && smokeModesVerified && smokeConversionProgress && smokeDockVerified && !audio.rendering) {
             SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr);
             bool captured=shot && SDL_SaveBMP(shot,"smoke.bmp");
             if(shot) SDL_DestroySurface(shot);
@@ -2484,6 +2541,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(smoke) SDL_Delay(8);
         else if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) SDL_Delay(16);
     }
+    if(conversionJob.valid()) {conversionControl->cancelRequested=true;conversionJob.get();}
     if(importJob.valid()) {importControl->cancelRequested=true;importJob.get();}
     if(!preferencesPath.empty()) {
         auto finalPreferences=capturePreferences();

@@ -17,6 +17,71 @@ double magnitude(const std::vector<float>& samples,double hz) {
     return std::hypot(real,imag);
 }
 int main() {
+    // Existing sound, including harmonics and phase, must survive either switch.
+    for(bool spectrum:{false,true}) for(WaveMix wave:{WaveMix{0,0,1},WaveMix{0,1,0},WaveMix{1,0,0}}) {
+        Spectrogram painted;painted.setSpectralMode(spectrum);painted.lengthSamples=48000;
+        float top=float(painted.rowCount()-1),height=float(painted.rowCount());
+        float y=height*(1-float(painted.rowForHz(440))/top);
+        painted.stamp(40,y,400,height,2,0,.3f,false,0,top,0,2,wave,12345);
+        auto pcm=synthesize(painted);EditHistory history;
+        history.begin(painted);painted.setSpectralMode(!spectrum);history.commit(painted);
+        check(painted.sourcePcm && painted.reference && synthesize(painted)==pcm,"Mode conversion must preserve exact audio, including phase, harmonics and amplitude");
+        check(!painted.reference->colors.empty(),"Converted paint must retain its canvas colors");
+        auto retained=painted.sourcePcm;
+        check(history.undo(painted) && synthesize(painted)==pcm && history.redo(painted) && synthesize(painted)==pcm,"Undo/Redo conversion must preserve exact sound");
+        painted.setSpectralMode(spectrum);painted.setSpectralMode(!spectrum);
+        check(synthesize(painted)==pcm && painted.sourcePcm==retained,"Repeated conversions must reuse the exact retained audio");
+        auto before=painted;
+        top=float(painted.rowCount()-1);height=float(painted.rowCount());
+        y=height*(1-float(painted.rowForHz(880))/top);
+        painted.stamp(140,y,400,height,2,0,.25f,false,0,top,0,2,wave,54321);
+        auto added=synthesize(painted);
+        Spectrogram newStroke;newStroke.setSpectralMode(painted.spectralMode);newStroke.lengthSamples=painted.lengthSamples;
+        newStroke.stamp(140,y,400,height,2,0,.25f,false,0,top,0,2,wave,54321);
+        auto newAudio=synthesize(newStroke);
+        for(size_t i=0;i<added.size();++i) {
+            float expected=std::clamp(pcm[i]+float(std::atanh(double(newAudio[i]))),-1.0f,1.0f);
+            check(std::abs(added[i]-expected)<.000003f,"New strokes on converted paint must use the selected mode's renderer");
+        }
+        check(added!=pcm && painted.sourcePcm==retained,"New strokes must add sound without replacing the retained source");
+        for(int i=0;i<16000;++i) check(added[i]==pcm[i],"New strokes must preserve the earlier retained audio exactly");
+        painted.setSpectralMode(spectrum);
+        check(synthesize(painted)==added,"A later conversion must retain edits in the previous mode exactly");
+        auto erased=before;erased.stamp(0,0,400,float(erased.rowCount()),100000,0,1,true,0,float(erased.rowCount()-1),0,2);
+        auto quiet=synthesize(erased);
+        check(std::all_of(quiet.begin(),quiet.end(),[](float v) {return std::abs(v)<.0000001f;}),"Fully erasing converted paint must silence the retained source");
+    }
+    {
+        Spectrogram legacy;legacy.phaseSeed=12345;legacy.lengthSamples=16000;
+        for(int x=30;x<60;++x) legacy.energy[size_t(450)*legacy.width+x]=.3f;
+        auto pcm=synthesize(legacy);EditHistory history;history.begin(legacy);legacy.setSpectralMode(true);history.commit(legacy);
+        check(synthesize(legacy)==pcm && history.undo(legacy) && legacy.phaseSeed==12345 && synthesize(legacy)==pcm,
+              "Undo conversion of older projects must restore legacy phase and exact sound");
+    }
+    {
+        Spectrogram source;source.energy[450*source.width+40]=.4f;auto before=source;
+        ImportControl cancelled;cancelled.cancelRequested=true;bool stopped=false;
+        try {source.setSpectralMode(true,&cancelled);} catch(const ImportCancelled&) {stopped=true;}
+        check(stopped && source==before,"Cancelled conversion must leave the source unchanged");
+        ImportControl completed;source.setSpectralMode(true,&completed);
+        check(completed.phase==ImportPhase::Complete && completed.progress==1,"Completed conversion must report its finished state");
+    }
+    auto fixture=std::filesystem::path(__FILE__).parent_path().parent_path()/"test_samples"/"phase_weird.ssk";
+    if(std::filesystem::exists(fixture)) {
+        auto loaded=loadProject(fixture);check(loaded.image.has_value(),"Could not load phase_weird regression sample");
+        const auto original=*loaded.image;auto converted=original;
+        auto originalAudio=synthesize(original);
+        converted.setSpectralMode(!original.spectralMode);
+        check(synthesize(converted)==originalAudio,"phase_weird must retain its exact waveform when switching modes");
+        converted.setSpectralMode(original.spectralMode);
+        check(synthesize(converted)==originalAudio,"phase_weird must retain its exact waveform after a round trip");
+        size_t aligned=0,changed=0;
+        for(int row=0;row<original.rowCount();++row) for(int x=0;x<original.width;++x) if(original.paintedAt(x,row)>0 && original.seedAt(x,row)==0) {
+            ++aligned;if(converted.seedAt(x,row)!=0) ++changed;
+        }
+        check(aligned>0 && changed==0,"phase_weird round-trip must not randomize originally aligned cells");
+        std::cout<<"phase_weird: exact waveform retained across both switches; "<<aligned<<" aligned cells checked.\n";
+    }
     PitchViewport view;view.zoom=3;view.bottom=PitchViewport::initialBottom;
     double low=view.frequencyAt(1),high=view.frequencyAt(0);view.setLinear(true);
     check(view.linear && std::abs(view.frequencyAt(1)-low)<.01 && std::abs(view.frequencyAt(0)-high)<.01,"Mode switch must preserve visible Hz bounds when possible");
