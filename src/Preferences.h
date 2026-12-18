@@ -1,15 +1,25 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <array>
+#include <cstdint>
 #include "WaveMix.h"
 #include "PitchViewport.h"
 #include "TimeViewport.h"
+#include "EditHistory.h"
 
 namespace drawdaw {
+struct ToolHotkey {
+    uint32_t key=0;
+    int modifiers=0; // Ctrl=1, Shift=2, Alt=4; independent of the window backend.
+    bool operator==(const ToolHotkey&) const = default;
+};
+inline constexpr std::array<ToolHotkey,3> defaultToolHotkeys={ToolHotkey{'v',0},{'b',0},{'e',0}};
 struct Brush {
     float radius=14, softness=0.65f;
     bool erase=false, pressureOpacity=true;
     WaveMix wave;
+    bool randomPhase=false;
     float opacity(float pressure) const {return pressureOpacity?pressure:1.0f;}
     float hardness() const {return 1-softness*.5f;}
     void setHardness(float value);
@@ -17,10 +27,16 @@ struct Brush {
 };
 struct Preferences {
     Brush drawBrush,eraserBrush{24,0.65f,true};
-    bool eraseTool=false,loop=false;
+    bool eraseTool=false,loop=false,showSpectrogram=false,spectrumMode=false,suppressConversionWarning=false;
+    bool selectTool=false,showToolsPanel=true;
+    int toolsEdge=0;
+    float toolsX=80,toolsY=80;
+    std::array<ToolHotkey,3> toolHotkeys=defaultToolHotkeys;
     float volume=1,pitchBottom=PitchViewport::initialBottom,pitchZoom=PitchViewport::initialZoom;
     float timeStart=0,timeZoom=TimeViewport::initialZoom,tempo=90;
     int meter=2;
+    int undoSteps=EditHistory::defaultLimit;
+    bool showBrushPanel=true,showLayersPanel=true,showWaveformPanel=true;
     int windowWidth=1280,windowHeight=850,windowX=0,windowY=0;
     bool windowPosition=false,maximized=false;
     bool operator==(const Preferences&) const = default;

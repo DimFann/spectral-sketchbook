@@ -41,14 +41,14 @@ AudioEngine::~AudioEngine() {
     changed.notify_one(); worker.join();
     if(stream) SDL_DestroyAudioStream(stream);
 }
-void AudioEngine::requestRender(const Spectrogram& image) {
-    { std::lock_guard lock(mutex); pending=image; ++requestCount;rendering=true; }
+void AudioEngine::requestRender(const Spectrogram& image,bool paintUpdate) {
+    { std::lock_guard lock(mutex); pending=image; ++requestCount;if(!paintUpdate) ++documentCount;rendering=true; }
     changed.notify_one();
 }
 void AudioEngine::installImport(std::vector<float> audio) {
     auto ready=std::make_shared<const RenderedAudio>(std::move(audio));
     std::lock_guard lock(mutex);
-    ++renderEpoch;++requestCount;pending.reset();
+    ++renderEpoch;++requestCount;++documentCount;pending.reset();
     if(stream) SDL_LockAudioStream(stream);
     playing=false;cursor=0;pcm.store(std::move(ready));++renderCount;rendering=false;
     if(stream) {SDL_ClearAudioStream(stream);SDL_UnlockAudioStream(stream);}

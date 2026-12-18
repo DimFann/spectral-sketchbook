@@ -135,9 +135,20 @@ int main() {
     check(history.redo(image) && image.energy[0]==0,"Redo erase must remove amplitude again");
     EditHistory bounded;
     image.clear();
-    for(size_t i=0;i<EditHistory::limit+4;++i) {bounded.begin(image);image.energy[0]=float(i+1);bounded.commit(image);}
+    for(size_t i=0;i<EditHistory::defaultLimit+4;++i) {bounded.begin(image);image.energy[0]=float(i+1);bounded.commit(image);}
     int undos=0;while(bounded.undo(image)) ++undos;
-    check(undos==EditHistory::limit && image.energy[0]==4,"History must keep the most recent 64 edits");
+    check(undos==EditHistory::defaultLimit && image.energy[0]==4,"History must keep the configured most recent edits");
+    bounded.setLimit(2);check(bounded.limit()==EditHistory::minimumLimit,"Undo limit must clamp to the minimum");
+    bounded.setLimit(10000);check(bounded.limit()==EditHistory::maximumLimit,"Undo limit must clamp to the maximum");
+    EditHistory phaseHistory;Spectrogram phased;
+    phaseHistory.begin(phased);phased.energy[0]=.5f;phaseHistory.commit(phased);
+    phased.phaseSeed=123;
+    check(phaseHistory.undo(phased) && phased.energy[0]==0 && phased.phaseSeed==123,"Undo paint must retain the current phase setting");
+    phased.phaseSeed=0;
+    check(phaseHistory.redo(phased) && phased.energy[0]==.5f && phased.phaseSeed==0,"Redo paint must retain a phase change made after Undo");
+    phaseHistory.begin(phased);phased.layerName="Renamed";phaseHistory.commit(phased);phased.phaseSeed=456;
+    check(phaseHistory.undo(phased) && phased.layerName!="Renamed" && phased.phaseSeed==456,"Undo renaming must preserve phase by identity");
+    check(phaseHistory.redo(phased) && phased.layerName=="Renamed" && phased.phaseSeed==456,"Redo renaming must preserve phase by identity");
     std::cout<<"History checks passed: transactions, Clear, erase, redo branching, no-op edits, capacity.\n";
     std::cout<<"DSP checks passed: pitch, duration, pressure, falloff, eraser, silence, limiter.\n";
 }

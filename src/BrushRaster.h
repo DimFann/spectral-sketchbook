@@ -10,22 +10,29 @@ struct BrushRaster {
     float x,y,w,h,radius,softness,pressure,bottom,top,timeStart,timeSpan;
     int x0=0,x1=-1,y0=0,y1=-1;
     BrushRaster(float px,float py,float width,float height,float r,float soft,float p,
-                float bottomRow,float topRow,float start,float span)
+                float bottomRow,float topRow,float start,float span,int rowCount=Spectrogram::rows)
         :x(px),y(py),w(width),h(height),radius(r),softness(soft),pressure(std::clamp(p,0.0f,1.0f)),
          bottom(bottomRow),top(topRow),timeStart(start),timeSpan(span) {
         if(w<=0 || h<=0 || radius<=0 || top<=bottom || timeSpan<=0) return;
-        x0=std::max({0,int(std::ceil(timeStart*Spectrogram::columnsPerSecond)),int(std::floor((timeStart+(x-radius)/w*timeSpan)*Spectrogram::columnsPerSecond))});
-        x1=std::min(int(std::floor((timeStart+timeSpan)*Spectrogram::columnsPerSecond)),int(std::ceil((timeStart+(x+radius)/w*timeSpan)*Spectrogram::columnsPerSecond)));
-        y0=std::max({0,int(std::ceil(bottom)),int(std::floor(top-(y+radius)/h*(top-bottom)))});
-        y1=std::min({Spectrogram::rows-1,int(std::floor(top)),int(std::ceil(top-(y-radius)/h*(top-bottom)))});
+        // View edges only clip display, never the footprint stored in the track.
+        x0=std::max(0,int(std::floor((timeStart+(x-radius)/w*timeSpan)*Spectrogram::columnsPerSecond)));
+        x1=int(std::ceil((timeStart+(x+radius)/w*timeSpan)*Spectrogram::columnsPerSecond));
+        y0=std::max(0,int(std::floor(top-(y+radius)/h*(top-bottom))));
+        y1=std::min(rowCount-1,int(std::ceil(top-(y-radius)/h*(top-bottom))));
+    }
+    template<class Predicate,class Callback> void visitIf(Predicate accept,Callback apply) const {
+        for(int row=y0;row<=y1;++row) {
+            float dy=(top-row)/(top-bottom)*h-y;
+            for(int col=x0;col<=x1;++col) {
+                if(!accept(col,row)) continue;
+                float dx=(float(col)/Spectrogram::columnsPerSecond-timeStart)/timeSpan*w-x;
+                float d=std::hypot(dx,dy)/radius;
+                if(d<=1) apply(col,row,pressure*brushFalloff(d,softness));
+            }
+        }
     }
     template<class Callback> void visit(Callback apply) const {
-        for(int row=y0;row<=y1;++row) for(int col=x0;col<=x1;++col) {
-            float dx=(float(col)/Spectrogram::columnsPerSecond-timeStart)/timeSpan*w-x;
-            float dy=(top-row)/(top-bottom)*h-y;
-            float d=std::hypot(dx,dy)/radius;
-            if(d<=1) apply(col,row,pressure*brushFalloff(d,softness));
-        }
+        visitIf([](int,int){return true;},apply);
     }
 };
 inline float compositeBrush(float existing,float opacity,bool erase) {

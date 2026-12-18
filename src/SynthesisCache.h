@@ -6,6 +6,8 @@ namespace drawdaw {
 class SynthesisCache {
     std::optional<Spectrogram> previous;
     std::vector<float> audio;
+    std::vector<std::unique_ptr<SynthesisCache>> layerCaches;
+    std::vector<float> renderLayer(const Spectrogram& image);
 public:
     std::vector<float> render(const Spectrogram& image);
 };

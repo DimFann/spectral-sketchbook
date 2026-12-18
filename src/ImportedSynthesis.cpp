@@ -4,7 +4,7 @@
 namespace drawdaw {
 ImportedEdits inspectImportedEdits(const Spectrogram& image,ImportControl* control) {
     ImportedEdits result;
-    for(int row=0;row<Spectrogram::rows;++row) {
+    for(int row=0;row<image.rowCount();++row) {
         if(control) control->checkpoint();
         for(int x=0;x<image.width;++x) {
             float difference=image.at(x,row)-image.reference->at(x,row);
@@ -38,13 +38,13 @@ std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,I
     for(int bin=1;bin<=n/2;++bin) {
         float hz=float(bin)*Spectrogram::sampleRate/n;
         if(hz>=Spectrogram::minFrequency && hz<=Spectrogram::maxFrequency)
-            pitch[bin]=float(Spectrogram::rowForFrequency(hz));
+            pitch[bin]=float(image.rowForHz(hz));
     }
     for(int center=0;center<count+n/2;center+=hop) {
         if(control) {control->checkpoint();control->report(.85f+.09f*float(center)/std::max(1,count+n/2));}
         float column=float(center)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate;
         auto gain=[&](int row) {
-            if(row<0 || row>=Spectrogram::rows) return 1.0f;
+            if(row<0 || row>=image.rowCount()) return 1.0f;
             float base=image.reference->sample(column,row);
             return base>.0000001f?std::clamp(image.sample(column,row)/base,0.0f,1.0f):1.0f;
         };

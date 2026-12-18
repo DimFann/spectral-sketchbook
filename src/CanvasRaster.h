@@ -11,15 +11,33 @@ class CanvasRaster {
     float start=0,span=0;
     unsigned revision=std::numeric_limits<unsigned>::max();
     int cachedFirst=-1,cachedLast=-1;
+    bool linear=false;float lowAxis=0,highAxis=0;
 public:
     std::vector<uint32_t> pixels=std::vector<uint32_t>(Spectrogram::columns*Spectrogram::rows);
     int firstRow=0,rowCount=0;
     template<class Color> void update(const Spectrogram& image,const BrushPreview* preview,
                                       float timeStart,float timeSpan,float bottom,float top,
-                                      unsigned contentRevision,bool force,Color color) {
+                                      unsigned contentRevision,bool force,Color color,bool linearDisplay=false,float pixelHeight=0,const std::pair<double,double>* damageHz=nullptr) {
         firstRow=std::clamp(int(std::floor(Spectrogram::rows-1-top))-1,0,Spectrogram::rows-1);
         int last=std::clamp(int(std::ceil(Spectrogram::rows-1-bottom))+1,0,Spectrogram::rows-1);
+        if(linearDisplay) {firstRow=0;last=std::clamp(int(std::ceil(pixelHeight)),2,Spectrogram::rows)-1;}
         rowCount=last-firstRow+1;
+        bool viewChanged=linear!=linearDisplay || (linearDisplay && (lowAxis!=bottom || highAxis!=top));
+        bool mapped=linearDisplay || image.spectralMode;
+        for(const auto& layer:image.layers) mapped|=layer.spectralMode;
+        auto pitchAt=[&](int y) {
+            double row=Spectrogram::rows-1-y;
+            if(linearDisplay) row=top-double(y)/(rowCount-1)*(top-bottom);
+            return linearDisplay?Spectrogram::minFrequency+row/(Spectrogram::rows-1)*(Spectrogram::maxFrequency-Spectrogram::minFrequency):Spectrogram::frequency(row);
+        };
+        auto pitchesAt=[&](int y) {
+            double center=pitchAt(y),low=pitchAt(std::min(last,y+1)),high=pitchAt(std::max(firstRow,y-1));
+            if(linearDisplay) {low=(center+low)*.5;high=(center+high)*.5;}
+            else {double row=Spectrogram::rows-1-y;low=Spectrogram::frequency(row-.5);high=Spectrogram::frequency(row+.5);}
+            std::vector<CanvasPitch> pitches;pitches.reserve(image.layerCount());
+            for(int i=0;i<image.layerCount();++i) pitches.emplace_back(image.layer(i),low,center,high);
+            return pitches;
+        };
         bool timeChanged=columns.empty() || start!=timeStart || span!=timeSpan;
         if(timeChanged) {
             columns.clear();columns.reserve(Spectrogram::columns);
@@ -27,20 +45,25 @@ public:
         }
         auto rasterRow=[&](int y,const BrushPreview* stamp,std::vector<uint32_t>& target) {
             int row=Spectrogram::rows-1-y;
+            auto pitches=mapped?pitchesAt(y):std::vector<CanvasPitch>{};
             for(int x=0;x<Spectrogram::columns;++x) {
-                auto sample=sampleCanvas(image,stamp,row,columns[x]);
-                float baseline=image.sourcePcm && image.reference?image.reference->sample(sample.column,row):0;
+                auto sample=mapped?sampleMappedDocument(image,stamp,pitches,columns[x]):sampleCanvas(image,stamp,row,columns[x]);
+                float baseline=sample.baseline;
                 target[size_t(y)*Spectrogram::columns+x]=color(sample.energy,sample.density,baseline);
             }
         };
-        if(force || timeChanged || revision!=contentRevision || cachedFirst!=firstRow || cachedLast!=last) {
-            for(int y=firstRow;y<=last;++y) rasterRow(y,nullptr,base);
+        bool full=force || viewChanged || timeChanged || cachedFirst!=firstRow || cachedLast!=last;
+        if(full || revision!=contentRevision) for(int y=firstRow;y<=last;++y) {
+            if(!full && damageHz && (pitchAt(std::max(firstRow,y-1))<damageHz->first || pitchAt(std::min(last,y+1))>damageHz->second)) continue;
+            rasterRow(y,nullptr,base);
         }
         auto first=size_t(firstRow)*Spectrogram::columns,count=size_t(rowCount)*Spectrogram::columns;
         std::copy_n(base.begin()+first,count,pixels.begin()+first);
-        if(preview) for(int y=firstRow;y<=last;++y)
-            if(preview->affectsRow(Spectrogram::rows-1-y)) rasterRow(y,preview,pixels);
-        start=timeStart;span=timeSpan;revision=contentRevision;cachedFirst=firstRow;cachedLast=last;
+        if(preview && preview->hasChanges()) for(int y=firstRow;y<=last;++y) {
+            bool touches=mapped?pitchesAt(y)[size_t(std::clamp(image.selectedLayer,0,image.layerCount()-1))].touches(*preview):preview->affectsRow(Spectrogram::rows-1-y);
+            if(touches) rasterRow(y,preview,pixels);
+        }
+        start=timeStart;span=timeSpan;revision=contentRevision;cachedFirst=firstRow;cachedLast=last;linear=linearDisplay;lowAxis=bottom;highAxis=top;
     }
 };
 }

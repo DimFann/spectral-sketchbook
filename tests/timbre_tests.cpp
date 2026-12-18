@@ -132,7 +132,7 @@ int main() {
     auto loaded=loadProject(path);
     check(loaded.image && *loaded.image==blended && synthesize(*loaded.image)==synthesize(blended),"Colored project must retain its exact sound and blend");
     {std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);
-     file.seekp(std::streamoff(48+blended.energy.size()*sizeof(float)));char invalidDensity[4]{0,0,char(128),63};file.write(invalidDensity,4);}
+     file.seekp(std::streamoff(72+blended.layerName.size()+blended.energy.size()*sizeof(float)));char invalidDensity[4]{0,0,char(128),63};file.write(invalidDensity,4);}
     check(!loadProject(path).image,"Loading must reject a positive color density on a silent cell");
     check(saveProject(path,blended,error),"Restoring the valid colored project failed");
     auto invalid=blended;invalid.timbre[0]={1,0,0};

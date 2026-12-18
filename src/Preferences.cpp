@@ -55,6 +55,14 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         if(key=="draw.radius") number(value,p.drawBrush.radius,.5f,512);
         else if(key=="draw.softness") number(value,p.drawBrush.softness,0,2);
         else if(key=="draw.pressure_opacity") boolean(value,p.drawBrush.pressureOpacity);
+        else if(key=="draw.random_phase") boolean(value,p.drawBrush.randomPhase);
+        else if(key=="ui.suppress_mode_conversion_warning") boolean(value,p.suppressConversionWarning);
+        else if(key=="ui.undo_steps") integer(value,p.undoSteps,EditHistory::minimumLimit,EditHistory::maximumLimit);
+        else if(key=="ui.show_brush_panel") boolean(value,p.showBrushPanel);
+        else if(key=="ui.show_waveform_panel") boolean(value,p.showWaveformPanel);
+        else if(key=="ui.show_layers_panel") boolean(value,p.showLayersPanel);
+        else if(key=="view.spectrum_mode") boolean(value,p.spectrumMode);
+        else if(key=="view.show_spectrogram") boolean(value,p.showSpectrogram);
         else if(key=="draw.wave_r") number(value,p.drawBrush.wave.r,0,1);
         else if(key=="draw.wave_g") number(value,p.drawBrush.wave.g,0,1);
         else if(key=="draw.wave_b") number(value,p.drawBrush.wave.b,0,1);
@@ -62,10 +70,24 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="eraser.softness") number(value,p.eraserBrush.softness,0,2);
         else if(key=="eraser.pressure_opacity") boolean(value,p.eraserBrush.pressureOpacity);
         else if(key=="active_eraser") boolean(value,p.eraseTool);
+        else if(key=="active_select") boolean(value,p.selectTool);
+        else if(key=="ui.show_tools_panel") boolean(value,p.showToolsPanel);
+        else if(key=="ui.tools_edge") integer(value,p.toolsEdge,-1,3);
+        else if(key=="ui.tools_x") number(value,p.toolsX,0,16384);
+        else if(key=="ui.tools_y") number(value,p.toolsY,0,16384);
+        else if(key.starts_with("hotkey.")) {
+            constexpr std::array names={"select","brush","erase"};
+            for(size_t i=0;i<names.size();++i) {
+                if(key==std::string("hotkey.")+names[i]+".key") {
+                    uint32_t parsed=0;if(parse(value,parsed) && parsed>0 && parsed<=0x7fffffffu) p.toolHotkeys[i].key=parsed;
+                }
+                if(key==std::string("hotkey.")+names[i]+".modifiers") integer(value,p.toolHotkeys[i].modifiers,0,7);
+            }
+        }
         else if(key=="volume") number(value,p.volume,0,1);
         else if(key=="loop") boolean(value,p.loop);
         else if(key=="pitch_bottom") number(value,p.pitchBottom,0,Spectrogram::rows-1);
-        else if(key=="pitch_zoom") number(value,p.pitchZoom,PitchViewport::minZoom,PitchViewport::maxZoom);
+        else if(key=="pitch_zoom") number(value,p.pitchZoom,PitchViewport::minZoom,PitchViewport::spectrumMaxZoom);
         else if(key=="time_start") number(value,p.timeStart,TimeViewport::minStart,TimeViewport::maxStart);
         else if(key=="time_zoom") number(value,p.timeZoom,TimeViewport::minZoom,TimeViewport::maxZoom);
         else if(key=="tempo") number(value,p.tempo,MusicalGrid::minTempo,MusicalGrid::maxTempo);
@@ -79,7 +101,7 @@ Preferences Preferences::load(const std::filesystem::path& path) {
     }
     float waveTotal=p.drawBrush.wave.r+p.drawBrush.wave.g+p.drawBrush.wave.b;
     if(waveTotal<=0 || std::abs(waveTotal-1)>.000001f) p.drawBrush.wave=p.drawBrush.wave.normalized();
-    PitchViewport view;view.zoom=p.pitchZoom;view.bottom=p.pitchBottom;view.scroll(0);p.pitchBottom=view.bottom;
+    PitchViewport view;view.linear=p.spectrumMode;view.zoom=std::clamp(p.pitchZoom,PitchViewport::minZoom,view.maximumZoom());view.bottom=p.pitchBottom;view.scroll(0);p.pitchBottom=view.bottom;p.pitchZoom=view.zoom;
     return p;
 }
 bool Preferences::save(const std::filesystem::path& path,std::string& error) const {
@@ -93,11 +115,23 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"draw.radius="<<drawBrush.radius<<'\n'
        <<"draw.softness="<<drawBrush.softness<<'\n'
        <<"draw.pressure_opacity="<<drawBrush.pressureOpacity<<'\n'
+       <<"draw.random_phase="<<drawBrush.randomPhase<<'\n'
+       <<"ui.suppress_mode_conversion_warning="<<suppressConversionWarning<<'\n'
+       <<"ui.undo_steps="<<undoSteps<<'\n'
+       <<"ui.show_brush_panel="<<showBrushPanel<<'\n'
+       <<"ui.show_waveform_panel="<<showWaveformPanel<<'\n'
+       <<"ui.show_layers_panel="<<showLayersPanel<<'\n'
+       <<"view.spectrum_mode="<<spectrumMode<<'\n'
+       <<"view.show_spectrogram="<<showSpectrogram<<'\n'
        <<"draw.wave_r="<<drawBrush.wave.r<<'\n'<<"draw.wave_g="<<drawBrush.wave.g<<'\n'<<"draw.wave_b="<<drawBrush.wave.b<<'\n'
        <<"eraser.radius="<<eraserBrush.radius<<'\n'
        <<"eraser.softness="<<eraserBrush.softness<<'\n'
        <<"eraser.pressure_opacity="<<eraserBrush.pressureOpacity<<'\n'
        <<"active_eraser="<<eraseTool<<'\n'
+       <<"active_select="<<selectTool<<'\n'
+       <<"ui.show_tools_panel="<<showToolsPanel<<'\n'
+       <<"ui.tools_edge="<<toolsEdge<<'\n'
+       <<"ui.tools_x="<<toolsX<<'\n'<<"ui.tools_y="<<toolsY<<'\n'
        <<"volume="<<volume<<'\n'<<"loop="<<loop<<'\n'<<"pitch_bottom="<<pitchBottom<<'\n'
        <<"pitch_zoom="<<pitchZoom<<'\n'
        <<"time_start="<<timeStart<<'\n'
@@ -106,6 +140,9 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"window.width="<<windowWidth<<'\n'<<"window.height="<<windowHeight<<'\n'
        <<"window.x="<<windowX<<'\n'<<"window.y="<<windowY<<'\n'
        <<"window.position="<<windowPosition<<'\n'<<"window.maximized="<<maximized<<'\n';
+    constexpr std::array names={"select","brush","erase"};
+    for(size_t i=0;i<names.size();++i) out<<"hotkey."<<names[i]<<".key="<<toolHotkeys[i].key<<'\n'
+        <<"hotkey."<<names[i]<<".modifiers="<<toolHotkeys[i].modifiers<<'\n';
     out.close();
     bool ok=out.good();
     if(ok) {

@@ -15,11 +15,11 @@
 namespace drawdaw {
 namespace {
 constexpr std::array<char,8> magic{'S','S','K','P','R','O','J','\0'};
-constexpr uint32_t version=3;
+constexpr uint32_t version=5;
 void validateColor(const Spectrogram& image) {
     if(image.timbre.empty()) return;
     if(image.timbre.size()!=image.energy.size()) throw std::runtime_error("Invalid project color dimensions.");
-    for(int row=0;row<Spectrogram::rows;++row) for(int x=0;x<image.width;++x) {
+    for(int row=0;row<image.rowCount();++row) for(int x=0;x<image.width;++x) {
         auto c=image.colorAt(x,row);float amplitude=image.paintedAt(x,row);
         if(!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || c.r<0 || c.g<0 || c.b<0 ||
            std::max({c.r,c.g,c.b})>amplitude+.000001f || (amplitude>0 && c.r+c.g+c.b<=0))
@@ -53,6 +53,79 @@ std::vector<float> floats(std::istream& in,size_t count,bool grid,ImportControl*
     }
     return values;
 }
+void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
+        bool source=image.sourcePcm && image.reference;
+        if(image.width<1 || image.energy.size()!=size_t(image.width)*image.rowCount() || image.lengthSamples<0 ||
+           image.sourceOffset<0 || image.sourceEnd<0 ||
+           (source && (image.sourcePcm->size()>size_t(std::numeric_limits<int>::max()) || size_t(image.sourceEnd)>image.sourcePcm->size() || image.reference->width<1 ||
+                       image.reference->energy.size()!=size_t(image.reference->width)*image.rowCount())))
+            throw std::runtime_error("Invalid project dimensions or source range.");
+        validateColor(image);
+        if(!std::isfinite(image.layerGain) || image.layerGain<0 || image.layerGain>2 || image.layerName.size()>128 ||
+           image.layers.size()>=Spectrogram::maxLayers || (!root && !image.layers.empty()))
+            throw std::runtime_error("Invalid layer settings.");
+        out.write(magic.data(),magic.size());u32(out,version);u32(out,Spectrogram::sampleRate);u32(out,image.rowCount());
+        u32(out,image.width);u32(out,image.lengthSamples);u32(out,(source?1:0)|(!image.timbre.empty()?2:0)|(!image.visible?4:0));
+        u32(out,image.sourceOffset);u32(out,source?image.sourceEnd:0);
+        u32(out,source?uint32_t(image.sourcePcm->size()):0);u32(out,source?image.reference->width:0);
+        u32(out,image.phaseSeed);u32(out,std::bit_cast<uint32_t>(image.layerGain));u32(out,image.muted?1:0);
+        u32(out,uint32_t(image.layerName.size()));u32(out,uint32_t(image.layers.size()));u32(out,image.spectralMode?1:0);
+        out.write(image.layerName.data(),std::streamsize(image.layerName.size()));
+        floats(out,image.energy,true);
+        if(!image.timbre.empty()) {
+            std::vector<float> colors;colors.reserve(image.timbre.size()*3);
+            for(auto c:image.timbre) {colors.push_back(c.r);colors.push_back(c.g);colors.push_back(c.b);}
+            floats(out,colors,true);
+        }
+        if(source) {floats(out,image.reference->energy,true);floats(out,*image.sourcePcm,false);}
+        for(const auto& layer:image.layers) writeImage(out,layer,false);
+}
+Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,bool root) {
+    if(control) control->checkpoint();
+    std::array<char,8> signature{};in.read(signature.data(),signature.size());
+    if(signature!=magic) throw std::runtime_error("This file is not a Spectral Sketchbook project.");
+    uint32_t format=u32(in);
+    if(format!=3 && format!=4 && format!=version) throw std::runtime_error("Unsupported project version. This build opens version 3, 4, and 5 projects.");
+    uint32_t sampleRate=u32(in),storedRows=u32(in);
+    if(sampleRate!=Spectrogram::sampleRate || (storedRows!=Spectrogram::rows && storedRows!=Spectrogram::spectrumRows)) throw std::runtime_error("Unsupported project sample rate or pitch layout.");
+    uint32_t width=u32(in),length=u32(in),flags=u32(in),offset=u32(in),end=u32(in),sourceCount=u32(in),referenceWidth=u32(in);
+    constexpr auto max=uint32_t(std::numeric_limits<int>::max());
+    bool source=(flags&1)!=0,colored=(flags&2)!=0;
+    if(!width || width>max || length>max || offset>max || end>max || sourceCount>max || referenceWidth>max || flags>(format>=5?7u:3u) ||
+       (source && (!referenceWidth || !sourceCount || end>sourceCount)) || (!source && (end || sourceCount || referenceWidth)))
+        throw std::runtime_error("Invalid project dimensions or source range.");
+    Spectrogram image;image.width=int(width);image.lengthSamples=int(length);image.sourceOffset=int(offset);image.sourceEnd=int(end);
+    image.visible=(flags&4)==0;
+    uint32_t childCount=0;
+    if(format>=4) {
+        image.phaseSeed=u32(in);image.layerGain=std::bit_cast<float>(u32(in));auto muted=u32(in),nameSize=u32(in);childCount=u32(in);
+        if(!std::isfinite(image.layerGain) || image.layerGain<0 || image.layerGain>2 || muted>1 || nameSize>128 ||
+           childCount>=Spectrogram::maxLayers || (!root && childCount)) throw std::runtime_error("Invalid layer settings.");
+        if(format>=5) {auto mode=u32(in);if(mode>1) throw std::runtime_error("Invalid drawing mode.");image.spectralMode=mode!=0;}
+        image.muted=muted!=0;image.layerName.resize(nameSize);in.read(image.layerName.data(),nameSize);
+        if(!in) throw std::runtime_error("Incomplete layer name.");
+    }
+    if(storedRows!=uint32_t(image.rowCount())) throw std::runtime_error("Drawing mode does not match the stored row count.");
+    uint64_t cells=uint64_t(width)*storedRows,baseline=uint64_t(referenceWidth)*storedRows;
+    if(cells>std::numeric_limits<size_t>::max()/(sizeof(float)*(colored?4:1)) || baseline>std::numeric_limits<size_t>::max()/sizeof(float))
+        throw std::runtime_error("Project is too large for this platform.");
+    uint64_t payload=(cells*(colored?4:1)+baseline+sourceCount)*sizeof(float);
+    auto position=in.tellg();
+    if(position<0 || uint64_t(position)>fileSize || payload>fileSize-uint64_t(position)) throw std::runtime_error("Project size does not match its declared sample data.");
+    image.energy=floats(in,size_t(cells),true,control,0,.25f);
+    if(colored) {
+        auto colors=floats(in,size_t(cells)*3,true,control,.25f,.15f);image.timbre.resize(size_t(cells));
+        for(size_t i=0;i<size_t(cells);++i) image.timbre[i]={colors[3*i],colors[3*i+1],colors[3*i+2]};
+    }
+    if(source) {
+        auto reference=std::make_shared<SpectralReference>();reference->width=int(referenceWidth);
+        reference->energy=floats(in,size_t(baseline),true,control,.4f,.2f);image.reference=std::move(reference);
+        image.sourcePcm=std::make_shared<const std::vector<float>>(floats(in,sourceCount,false,control,.6f,.25f));
+    }
+    validateColor(image);
+    for(uint32_t i=0;i<childCount;++i) image.layers.push_back(readImage(in,fileSize,control,false));
+    return image;
+}
 }
 bool isProjectPath(const std::string& path) {
     auto dot=path.find_last_of('.');if(dot==std::string::npos) return false;
@@ -63,26 +136,9 @@ bool isProjectPath(const std::string& path) {
 bool saveProject(const std::filesystem::path& path,const Spectrogram& image,std::string& error) {
     auto temp=path;temp+=".tmp-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     try {
-        bool source=image.sourcePcm && image.reference;
-        if(image.width<1 || image.energy.size()!=size_t(image.width)*Spectrogram::rows || image.lengthSamples<0 ||
-           image.sourceOffset<0 || image.sourceEnd<0 ||
-           (source && (image.sourcePcm->size()>size_t(std::numeric_limits<int>::max()) || size_t(image.sourceEnd)>image.sourcePcm->size() || image.reference->width<1 ||
-                       image.reference->energy.size()!=size_t(image.reference->width)*Spectrogram::rows)))
-            throw std::runtime_error("Invalid project dimensions or source range.");
-        validateColor(image);
         std::ofstream out(temp,std::ios::binary|std::ios::trunc);
         if(!out) throw std::runtime_error("Could not create project file at the selected location.");
-        out.write(magic.data(),magic.size());u32(out,version);u32(out,Spectrogram::sampleRate);u32(out,Spectrogram::rows);
-        u32(out,image.width);u32(out,image.lengthSamples);u32(out,(source?1:0)|(!image.timbre.empty()?2:0));
-        u32(out,image.sourceOffset);u32(out,source?image.sourceEnd:0);
-        u32(out,source?uint32_t(image.sourcePcm->size()):0);u32(out,source?image.reference->width:0);
-        floats(out,image.energy,true);
-        if(!image.timbre.empty()) {
-            std::vector<float> colors;colors.reserve(image.timbre.size()*3);
-            for(auto c:image.timbre) {colors.push_back(c.r);colors.push_back(c.g);colors.push_back(c.b);}
-            floats(out,colors,true);
-        }
-        if(source) {floats(out,image.reference->energy,true);floats(out,*image.sourcePcm,false);}
+        writeImage(out,image,true);
         out.close();if(!out) throw std::runtime_error("Could not finish writing the project file.");
 #ifdef _WIN32
         if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
@@ -99,35 +155,8 @@ ProjectResult loadProject(const std::filesystem::path& path,ImportControl* contr
     try {
         if(control) {control->checkpoint();control->phase=ImportPhase::Reading;}
         std::ifstream in(path,std::ios::binary);if(!in) throw std::runtime_error("Could not open the selected project file.");
-        std::array<char,8> signature{};in.read(signature.data(),signature.size());
-        if(signature!=magic) throw std::runtime_error("This file is not a Spectral Sketchbook project.");
-        uint32_t format=u32(in);
-        if(format!=version) throw std::runtime_error("Unsupported project version. This build requires version 3 projects (48 kHz, 1 Hz to Nyquist).");
-        if(u32(in)!=Spectrogram::sampleRate || u32(in)!=Spectrogram::rows) throw std::runtime_error("Unsupported project sample rate or pitch layout.");
-        uint32_t width=u32(in),length=u32(in),flags=u32(in),offset=u32(in),end=u32(in),sourceCount=u32(in),referenceWidth=u32(in);
-        constexpr auto max=uint32_t(std::numeric_limits<int>::max());
-        bool source=(flags&1)!=0,colored=(flags&2)!=0;
-        if(!width || width>max || length>max || offset>max || end>max || sourceCount>max || referenceWidth>max || flags>(format==1?1u:3u) ||
-           (source && (!referenceWidth || !sourceCount || end>sourceCount)) ||
-           (!source && (end || sourceCount || referenceWidth))) throw std::runtime_error("Invalid project dimensions or source range.");
-        uint64_t cells=uint64_t(width)*Spectrogram::rows,baseline=uint64_t(referenceWidth)*Spectrogram::rows;
-        if(cells>std::numeric_limits<size_t>::max()/(sizeof(float)*(colored?4:1)) || baseline>std::numeric_limits<size_t>::max()/sizeof(float))
-            throw std::runtime_error("Project is too large for this platform.");
-        uint64_t expected=48+(cells*(colored?4:1)+baseline+sourceCount)*sizeof(float);
-        if(std::filesystem::file_size(path)!=expected) throw std::runtime_error("Project size does not match its declared sample data.");
-        Spectrogram image;image.width=int(width);image.lengthSamples=int(length);image.sourceOffset=int(offset);image.sourceEnd=int(end);
-        image.energy=floats(in,size_t(cells),true,control,0,.25f);
-        if(colored) {
-            auto colors=floats(in,size_t(cells)*3,true,control,.25f,.15f);
-            image.timbre.resize(size_t(cells));
-            for(size_t i=0;i<size_t(cells);++i) image.timbre[i]={colors[3*i],colors[3*i+1],colors[3*i+2]};
-        }
-        if(source) {
-            auto reference=std::make_shared<SpectralReference>();reference->width=int(referenceWidth);
-            reference->energy=floats(in,size_t(baseline),true,control,.4f,.2f);image.reference=std::move(reference);
-            image.sourcePcm=std::make_shared<const std::vector<float>>(floats(in,sourceCount,false,control,.6f,.25f));
-        }
-        validateColor(image);
+        auto size=std::filesystem::file_size(path);auto image=readImage(in,size,control,true);
+        if(in.tellg()<0 || uint64_t(in.tellg())!=size) throw std::runtime_error("Project has unexpected trailing data.");
         if(control) {control->checkpoint();control->report(.85f);}
         return {std::move(image),{}};
     } catch(const ImportCancelled&) {return {{},{},true};}

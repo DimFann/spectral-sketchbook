@@ -15,13 +15,17 @@ class AudioEngine {
 public:
     AudioEngine();
     ~AudioEngine();
-    void requestRender(const Spectrogram& image);
+    void requestRender(const Spectrogram& image,bool paintUpdate=false);
     void installImport(std::vector<float> audio);
     void seek(float seconds);
     void toggle();
     bool exportWav(const std::filesystem::path& path) const;
+    std::shared_ptr<const std::vector<float>> samples() const {
+        auto snapshot=pcm.load();return {snapshot,&snapshot->samples};
+    }
     float duration() const {return float(pcm.load()->size())/Spectrogram::sampleRate;}
     float contentDuration() const {return float(pcm.load()->contentEnd)/Spectrogram::sampleRate;}
+    unsigned documentRevision() const {return documentCount.load();}
     unsigned requestedCount() const {return requestCount.load();}
     unsigned renderedCount() const {return renderCount.load();}
     float position() const { return float(cursor.load())/Spectrogram::sampleRate; }
@@ -42,7 +46,7 @@ private:
     SDL_AudioStream* stream = nullptr;
     std::atomic<int> cursor{0};
     std::atomic<std::shared_ptr<const RenderedAudio>> pcm;
-    std::atomic<unsigned> renderCount{0},requestCount{0};
+    std::atomic<unsigned> renderCount{0},requestCount{0},documentCount{0};
     // Accessed exclusively by the SDL audio callback.
     std::shared_ptr<const RenderedAudio> currentPcm,previousPcm;
     int fadeRemaining=0;

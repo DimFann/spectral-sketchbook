@@ -13,8 +13,13 @@
 #include "BrushPreview.h"
 #include "CanvasSampling.h"
 #include "CanvasRaster.h"
+#include "SpectrumView.h"
+#include "PanelDocking.h"
+#include "ToolToolbar.h"
+#include "LayerIcons.h"
 #include "ProjectIO.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 #include <SDL3/SDL_main.h>
@@ -31,6 +36,7 @@
 
 using namespace drawdaw;
 namespace {
+uint32_t newPhaseSeed() {static uint32_t serial=0;uint32_t seed=uint32_t(SDL_GetTicksNS())^(++serial*0x9e3779b9u);return seed?seed:1;}
 constexpr ImU32 ink=IM_COL32(97,226,201,255), muted=IM_COL32(133,150,169,255);
 enum class DocumentAction {None,New,Open,Exit};
 std::filesystem::path filePath(const std::string& text) {return std::filesystem::path(std::u8string(text.begin(),text.end()));}
@@ -71,8 +77,10 @@ struct PointerInput {
     SDL_PenID activePen=0;
     Uint32 pendingNativePen=0,activeNativePen=0;
     bool spaceHeld=false,spaceDragged=false,panning=false,zooming=false;
-    bool noteLocked=false;
+    bool noteLocked=false,paintingEnabled=true;
     float lockedRow=0;
+    unsigned paintRevision=0;BrushPreview eraseProbe;
+    std::optional<std::pair<double,double>> paintDamage;
     float canvasY(const Rect& area) const {return noteLocked?area.min.y+view.normalizedY(lockedRow)*area.h():y;}
     void updateNoteLock(const Rect& area) {
         bool requested=(modifiers&SDL_KMOD_SHIFT) && !(modifiers&(SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI)) &&
@@ -80,7 +88,11 @@ struct PointerInput {
         if(!requested || area.h()<=0 || (!area.contains(x,y) && !captured && !stroke)) {noteLocked=false;return;}
         if(!noteLocked) {
             float row=view.rowAt((y-area.min.y)/area.h());
-            lockedRow=Spectrogram::rowForMidi(std::clamp(std::round(Spectrogram::midiForRow(row)),
+            if(view.linear) {
+                double bin=std::clamp(std::round(Spectrogram::frequency(row)/Spectrogram::spectrumBinHz),
+                    std::max(1.0,std::ceil(view.frequencyAt(1)/Spectrogram::spectrumBinHz)),std::floor(view.frequencyAt(0)/Spectrogram::spectrumBinHz));
+                lockedRow=float(Spectrogram::rowForFrequency(bin*Spectrogram::spectrumBinHz));
+            } else lockedRow=Spectrogram::rowForMidi(std::clamp(std::round(Spectrogram::midiForRow(row)),
                 std::ceil(Spectrogram::midiForRow(view.bottom)),std::floor(Spectrogram::midiForRow(view.top()))));
             noteLocked=true;
             // Engaging Shift mid-stroke starts a level segment at the snapped pitch.
@@ -100,32 +112,52 @@ struct PointerInput {
         time.setZoom(time.zoom*view.zoom/previous,anchorX);
     }
     Uint64 lastLiveRender=0;
-    void updateAudio(AudioEngine& audio,const Spectrogram& image) {
+    void updateAudio(AudioEngine& audio,const Spectrogram& image,Uint64 interval=50) {
         Uint64 now=SDL_GetTicks();
-        if(stroke && modified && now-lastLiveRender>=50) {
-            audio.requestRender(image);lastLiveRender=now;modified=false;
+        if(stroke && modified && now-lastLiveRender>=interval) {
+            audio.requestRender(image,true);lastLiveRender=now;modified=false;
         }
     }
     void finish(AudioEngine& audio,const Spectrogram& image) {
-        if(history.commit(image)) audio.requestRender(image);
+        if(history.commit(image) && modified) audio.requestRender(image,true);
         stroke=false; modified=false;captured=false;panning=false;zooming=false;gesture.end();
     }
     void paint(Spectrogram& image,const Rect& area,const Brush& brush) {
-        if(!down || !captured) return;
+        if(!paintingEnabled || !down || !captured) return;
         float paintY=canvasY(area);
         if(!stroke) {
             if(!area.contains(x,paintY)) return;
-            history.begin(image);
+            if(!brush.erase) history.begin(image);
             lastX=x; lastY=paintY; lastPressure=pressure; stroke=true;
         }
         float dx=x-lastX,dy=paintY-lastY;
         int steps=std::max(1,int(std::ceil(std::sqrt(dx*dx+dy*dy)/std::max(1.0f,brush.radius*0.2f))));
+        bool changed=false;
         for(int i=1;i<=steps;++i) {
-            float t=float(i)/steps;
-            image.stamp(std::lerp(lastX,x,t)-area.min.x,std::lerp(lastY,paintY,t)-area.min.y,
-                        area.w(),area.h(),brush.radius,brush.softness,brush.opacity(std::lerp(lastPressure,pressure,t)),brush.erase,view.bottom,view.top(),time.start,time.span(),brush.wave);
+            float t=float(i)/steps,px=std::lerp(lastX,x,t)-area.min.x,py=std::lerp(lastY,paintY,t)-area.min.y;
+            float pressureAt=std::lerp(lastPressure,pressure,t);
+            auto& layer=image.selected();
+            float bottom=layer.spectralMode?float(layer.rowForHz(view.frequencyAt(1))):view.bottom;
+            float top=layer.spectralMode?float(layer.rowForHz(view.frequencyAt(0))):view.top();
+            if(brush.erase && !history.hasTransaction()) {
+                eraseProbe.update(image,px,py,area.w(),area.h(),brush,pressureAt,bottom,top,time.start,time.span());
+                if(!eraseProbe.hasChanges()) continue;
+                history.begin(image);
+            }
+            bool stamped=layer.stamp(px,py,area.w(),area.h(),brush.radius,brush.softness,brush.opacity(pressureAt),brush.erase,bottom,top,time.start,time.span(),brush.wave);
+            changed|=stamped;
+            if(stamped) {
+                double low=layer.rowFrequency(std::floor(top-(py+brush.radius)/area.h()*(top-bottom))-1);
+                double high=layer.rowFrequency(std::ceil(top-(py-brush.radius)/area.h()*(top-bottom))+1);
+                if(!paintDamage) paintDamage=std::pair{low,high};
+                else {paintDamage->first=std::min(paintDamage->first,low);paintDamage->second=std::max(paintDamage->second,high);}
+            }
         }
-        lastX=x;lastY=paintY;lastPressure=pressure;modified=true;
+        if(changed) {
+            if(!brush.erase) image.lengthSamples=std::max(image.lengthSamples,image.selected().lengthSamples);
+            ++paintRevision;modified=true;
+        }
+        lastX=x;lastY=paintY;lastPressure=pressure;
     }
     void event(const SDL_Event& e,Spectrogram& image,const Rect& area,Brush& brush,AudioEngine& audio) {
         bool move=false,release=false;
@@ -172,7 +204,7 @@ struct PointerInput {
         case SDL_EVENT_MOUSE_WHEEL:
             if(area.contains(x,y) && !down) {
                 if(SDL_GetModState()&SDL_KMOD_SHIFT) time.scroll(-e.wheel.y*time.span()/8);
-                else view.scroll(e.wheel.y*12);
+                else view.scroll(e.wheel.y*(view.linear?view.span()/24:12));
                 time.scroll(e.wheel.x*time.span()/8);
             }
             break;
@@ -222,6 +254,7 @@ struct PointerInput {
     }
 };
 ImU32 canvasColor(float v,WaveMix mix,float baseline=0) {
+    if(v>1) baseline/=v; // Keep new-layer color visible over a saturated import.
     v=std::clamp(v,0.0f,1.0f);
     auto rgb=mix.display();float original=std::min(v,baseline),painted=v-original;
     return IM_COL32(int(14*(1-v)+180*original+255*painted*rgb.r),
@@ -229,31 +262,50 @@ ImU32 canvasColor(float v,WaveMix mix,float baseline=0) {
                     int(33*(1-v)+180*original+255*painted*rgb.b),255);
 }
 ImU32 color(float v,WaveMix mix={}) {return canvasColor(v,mix);}
+bool layerIconButton(const char* id,SDL_Texture* texture,bool on) {
+    bool clicked=ImGui::InvisibleButton(id,{30,28});
+    ImVec2 min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax(),center{(min.x+max.x)*.5f,(min.y+max.y)*.5f};
+    auto* draw=ImGui::GetWindowDrawList();
+    if(ImGui::IsItemHovered()) draw->AddRectFilled(min,max,IM_COL32(97,226,201,22),3);
+    ImU32 tint=on?IM_COL32(210,230,240,255):IM_COL32(60,77,94,255);
+    draw->AddImage((ImTextureID)(intptr_t)texture,{center.x-12,center.y-12},{center.x+12,center.y+12},{0,0},{1,1},tint);
+    return clicked;
+}
+void drawTimeTicks(ImDrawList* draw,const Rect& bounds,float start,float span,ImU32 textColor) {
+    int intervals=std::clamp(int(bounds.w()/70),2,8);
+    for(int i=0;i<=intervals;++i) {
+        char label[32];std::snprintf(label,sizeof(label),span<1?"%.3f":"%.2f",start+span*float(i)/intervals);
+        float width=ImGui::CalcTextSize(label).x,x=bounds.min.x+bounds.w()*i/intervals;
+        draw->AddText({std::clamp(x-width*.5f,bounds.min.x+3,bounds.max.x-width-3),bounds.max.y-16},textColor,label);
+    }
+}
 bool drawWavePicker(WaveMix& selected,Rect& picker,Rect& waveform) {
     bool changed=false;ImGui::BeginGroup();
+    float width=std::max(40.0f,ImGui::GetContentRegionAvail().x),inset=6;
+    float graphHeight=std::clamp(width*.14f,28.0f,72.0f);
+    float reserve=graphHeight+ImGui::GetTextLineHeight()+ImGui::GetFrameHeight()+ImGui::GetStyle().ItemSpacing.y*4+2;
+    float side=std::max(12.0f,std::min(width-2*inset,std::max(0.0f,ImGui::GetContentRegionAvail().y-reserve-34)*2/std::sqrt(3.0f)));
+    float triangleHeight=side*std::sqrt(3.0f)*.5f;
     ImVec2 origin=ImGui::GetCursorScreenPos();
-    ImVec2 red{origin.x+72,origin.y+20},blue{origin.x+12,origin.y+117},green{origin.x+132,origin.y+117};
-    ImGui::InvisibleButton("Waveform color",{145,142});
-    picker={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+    ImVec2 red{origin.x+width*.5f,origin.y+16},blue{red.x-side*.5f,origin.y+16+triangleHeight},green{red.x+side*.5f,blue.y};
+    ImGui::InvisibleButton("Waveform color",{width,triangleHeight+34});
+    picker={{blue.x-inset,origin.y},{green.x+inset,origin.y+triangleHeight+34}};
     if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
         auto p=ImGui::GetIO().MousePos;
-        selected=WaveMix::triangle(std::clamp((p.x-blue.x)/120,0.0f,1.0f),std::clamp((p.y-red.y)/97,0.0f,1.0f));
-        ImVec2 cyan{(blue.x+green.x)*.5f,blue.y};
-        auto nearPoint=[&](ImVec2 point) {return std::hypot(p.x-point.x,p.y-point.y)<=6;};
+        selected=WaveMix::triangle(std::clamp((p.x-blue.x)/(green.x-blue.x),0.0f,1.0f),std::clamp((p.y-red.y)/(blue.y-red.y),0.0f,1.0f));
+        ImVec2 cyan{red.x,blue.y};
+        auto nearPoint=[&](ImVec2 point) {return std::hypot(p.x-point.x,p.y-point.y)<=7;};
         if(nearPoint(red) || (p.y<red.y && std::abs(p.x-red.x)<25)) selected={1,0,0};
         else if(nearPoint(blue)) selected={0,0,1};
         else if(nearPoint(green)) selected={0,1,0};
         else if(nearPoint(cyan)) selected={0,.5f,.5f};
-        else if(p.y>blue.y+2) selected=p.x<origin.x+35?WaveMix{0,0,1}:p.x>origin.x+103?WaveMix{0,1,0}:WaveMix{0,.5f,.5f};
+        else if(p.y>blue.y+2) selected=p.x<origin.x+width*.25f?WaveMix{0,0,1}:p.x>origin.x+width*.75f?WaveMix{0,1,0}:WaveMix{0,.5f,.5f};
         changed=true;
     }
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Red: sawtooth / Green: square / Blue: sine\nCyan midpoint: triangle. Drag to blend timbres.\nPressure and opacity control volume separately.");
     auto* dl=ImGui::GetWindowDrawList();
     auto vertex=[&](WaveMix mix) {return ImVec2{red.x*mix.r+green.x*mix.g+blue.x*mix.b,red.y*mix.r+green.y*mix.g+blue.y*mix.b};};
     auto tri=[&](WaveMix a,WaveMix b,WaveMix c) {
-        auto uv=ImGui::GetFontTexUvWhitePixel();
-        dl->PrimReserve(3,3);
-        auto index=dl->_VtxCurrentIdx;
+        auto uv=ImGui::GetFontTexUvWhitePixel();dl->PrimReserve(3,3);auto index=dl->_VtxCurrentIdx;
         dl->PrimWriteIdx(ImDrawIdx(index));dl->PrimWriteIdx(ImDrawIdx(index+1));dl->PrimWriteIdx(ImDrawIdx(index+2));
         dl->PrimWriteVtx(vertex(a),uv,color(1,a));dl->PrimWriteVtx(vertex(b),uv,color(1,b));dl->PrimWriteVtx(vertex(c),uv,color(1,c));
     };
@@ -266,33 +318,31 @@ bool drawWavePicker(WaveMix& selected,Rect& picker,Rect& waveform) {
     dl->AddTriangle(red,blue,green,IM_COL32(180,195,210,255),1);
     auto marker=vertex(selected.normalized());
     dl->AddCircle(marker,5,IM_COL32(0,0,0,255),24,3);dl->AddCircle(marker,5,IM_COL32(255,255,255,255),24,1.5f);
-    dl->AddText({red.x-10,origin.y+1},IM_COL32(255,155,155,255),"Saw");
-    dl->AddText(ImGui::GetFont(),11,{origin.x+1,origin.y+123},IM_COL32(145,175,255,255),"Sine");
-    dl->AddText(ImGui::GetFont(),11,{origin.x+45,origin.y+123},IM_COL32(150,255,255,255),"Triangle");
-    dl->AddText(ImGui::GetFont(),11,{origin.x+110,origin.y+123},IM_COL32(150,255,160,255),"Square");
-    ImGui::SameLine();ImVec2 chart=ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("Wave shape",{125,142});
-    waveform={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+    dl->AddText({red.x-10,origin.y},IM_COL32(255,155,155,255),"Saw");
+    dl->AddText({origin.x,blue.y+5},IM_COL32(145,175,255,255),"Sine");
+    dl->AddText({red.x-28,blue.y+5},IM_COL32(150,255,255,255),"Triangle");
+    dl->AddText({origin.x+width-ImGui::CalcTextSize("Square").x,blue.y+5},IM_COL32(150,255,160,255),"Square");
+    ImVec2 chart=ImGui::GetCursorScreenPos();
     auto weights=selected.weights();
     const char* name=weights.saw>.999f?"Sawtooth":weights.square>.999f?"Square":weights.sine>.999f?"Sine":weights.triangle>.999f?"Triangle":"Blend";
-    dl->AddText(chart,muted,name);
-    ImVec2 graphMin{chart.x,chart.y+22},graphMax{chart.x+122,chart.y+110};
-    dl->AddRectFilled(graphMin,graphMax,IM_COL32(9,15,24,255),4);
-    dl->AddRect(graphMin,graphMax,IM_COL32(94,128,150,180),4);
-    float middle=(graphMin.y+graphMax.y)*.5f;
-    dl->AddLine({graphMin.x,middle},{graphMax.x,middle},IM_COL32(100,120,140,90));
+    ImGui::TextDisabled("%s",name);
+    chart=ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("Wave shape",{width,graphHeight});
+    waveform={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+    ImVec2 graphMax{chart.x+width,chart.y+graphHeight};
+    dl->AddRectFilled(chart,graphMax,IM_COL32(9,15,24,255),4);
+    dl->AddRect(chart,graphMax,IM_COL32(94,128,150,180),4);
+    float middle=chart.y+graphHeight*.5f;
+    dl->AddLine({chart.x,middle},{graphMax.x,middle},IM_COL32(100,120,140,90));
     std::array<float,241> samples;float peak=.01f;
     const auto& bank=WaveOscillator::instance();int level=WaveOscillator::levelFor(220);
     for(int i=0;i<=240;++i) {
         float phase=std::fmod(float(i)/120,1.0f);
-        samples[i]=bank.sample(selected,phase,std::sin(2*std::numbers::pi_v<float>*phase),level);
-        peak=std::max(peak,std::abs(samples[i]));
+        samples[i]=bank.sample(selected,phase,std::sin(2*std::numbers::pi_v<float>*phase),level);peak=std::max(peak,std::abs(samples[i]));
     }
     for(int i=1;i<=240;++i) dl->AddLine(
-        {graphMin.x+3+116*float(i-1)/240,middle-samples[i-1]/peak*35},
-        {graphMin.x+3+116*float(i)/240,middle-samples[i]/peak*35},IM_COL32(240,245,250,255),1.5f);
-    char ratios[48];auto n=selected.normalized();std::snprintf(ratios,sizeof(ratios),"R %.0f G %.0f B %.0f",n.r*100,n.g*100,n.b*100);
-    dl->AddText({chart.x,chart.y+123},muted,ratios);
+        {chart.x+4+(width-8)*float(i-1)/240,middle-samples[i-1]/peak*(graphHeight*.5f-4)},
+        {chart.x+4+(width-8)*float(i)/240,middle-samples[i]/peak*(graphHeight*.5f-4)},IM_COL32(240,245,250,255),1.5f);
     ImGui::EndGroup();return changed;
 }
 void theme() {
@@ -306,7 +356,7 @@ void theme() {
     s.Colors[ImGuiCol_SliderGrab]={0.38f,0.87f,0.77f,1};
     s.Colors[ImGuiCol_CheckMark]={0.38f,0.87f,0.77f,1};
 }
-int run(bool smoke,bool performance=false) {
+int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool eraserPerformance=false) {
     SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS,"0"); // PenUiBridge owns pen-to-UI routing.
     SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS,"0");
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO)) {SDL_Log("%s",SDL_GetError());return 1;}
@@ -350,21 +400,46 @@ int run(bool smoke,bool performance=false) {
     ImGui::GetIO().Fonts->AddFontDefault();
     ImFontConfig smallConfig;smallConfig.SizePixels=10;smallConfig.OversampleH=2;smallConfig.OversampleV=2;
     ImFont* smallAxisFont=ImGui::GetIO().Fonts->AddFontDefault(&smallConfig);
-    ImGui::GetIO().IniFilename=nullptr;
+    ImGui::GetIO().ConfigFlags|=ImGuiConfigFlags_DockingEnable;
+    const std::string layoutPath=preferencesPath.empty()?std::string{}:fileText(preferencesPath.parent_path()/"layout.ini");
+    ImGui::GetIO().IniFilename=layoutPath.empty()?nullptr:layoutPath.c_str();
     ImGui_ImplSDL3_InitForSDLRenderer(window,renderer);ImGui_ImplSDLRenderer3_Init(renderer);
     SDL_Texture* texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,Spectrogram::columns,Spectrogram::rows);
     if(!texture) {SDL_Log("%s",SDL_GetError());return 1;}
     SDL_SetTextureScaleMode(texture,SDL_SCALEMODE_LINEAR);
     int result=0;
     {
-    Spectrogram image; AudioEngine audio;
+    Spectrogram image; AudioEngine audio;SpectrumView spectrumView;LayerIcons layerIcons(renderer);
+    image.setSpectralMode(savedPreferences.spectrumMode);
+    if(savedPreferences.drawBrush.randomPhase) image.phaseSeed=newPhaseSeed();
     Brush drawBrush=savedPreferences.drawBrush,eraserBrush=savedPreferences.eraserBrush;
-    bool eraseTool=savedPreferences.eraseTool;
+    bool eraseTool=eraserPerformance || savedPreferences.eraseTool,showSpectrogram=savedPreferences.showSpectrogram;
+    bool selectTool=savedPreferences.selectTool && !eraserPerformance;
+    auto toolHotkeys=savedPreferences.toolHotkeys;
+    constexpr std::array toolNames={"Select","Brush","Erase"};
+    int captureToolHotkey=-1;
+    std::string hotkeyMessage;
+    auto normalizedModifiers=[](SDL_Keymod mod) {return ((mod&SDL_KMOD_CTRL)?1:0)|((mod&SDL_KMOD_SHIFT)?2:0)|((mod&SDL_KMOD_ALT)?4:0);};
+    auto bindingText=[](const ToolHotkey& binding) {
+        return std::string(binding.modifiers&1?"Ctrl+":"")+(binding.modifiers&2?"Shift+":"")+(binding.modifiers&4?"Alt+":"")+SDL_GetKeyName(binding.key);
+    };
+    bool suppressConversionWarning=savedPreferences.suppressConversionWarning;
     audio.gain=savedPreferences.volume;audio.loop=savedPreferences.loop;
     MusicalGrid musicalGrid;musicalGrid.tempo=savedPreferences.tempo;musicalGrid.meter=savedPreferences.meter;
     float tempoDraft=musicalGrid.tempo;
     auto activeBrush=[&]() -> Brush& {return eraseTool?eraserBrush:drawBrush;};
+    PanelDocking panelDocking;ToolToolbar toolToolbar;
+    toolToolbar.edge=savedPreferences.toolsEdge;toolToolbar.floatingPos={savedPreferences.toolsX,savedPreferences.toolsY};
     PointerInput pointer;PenUiBridge penUi;PenHistory penHistory(window);Rect canvas;
+    pointer.history.setLimit(savedPreferences.undoSteps);
+    pointer.paintingEnabled=!selectTool;
+    auto chooseTool=[&](int tool) {
+        pointer.finish(audio,image);selectTool=tool==0;eraseTool=tool==2;pointer.paintingEnabled=!selectTool;
+    };
+    bool showToolsPanel=savedPreferences.showToolsPanel;
+    bool showBrushPanel=savedPreferences.showBrushPanel,showLayersPanel=savedPreferences.showLayersPanel,showWaveformPanel=savedPreferences.showWaveformPanel;
+    bool resetDockLayout=layoutPath.empty() || !std::filesystem::exists(filePath(layoutPath));
+    pointer.view.linear=savedPreferences.spectrumMode;
     pointer.view.bottom=savedPreferences.pitchBottom;
     pointer.view.zoom=savedPreferences.pitchZoom;
     pointer.time.start=savedPreferences.timeStart;
@@ -374,7 +449,11 @@ int run(bool smoke,bool performance=false) {
     auto capturePreferences=[&]() {
         Preferences next=observedPreferences;
         next.drawBrush=drawBrush;next.eraserBrush=eraserBrush;next.eraseTool=eraseTool;
+        next.selectTool=selectTool;next.showToolsPanel=showToolsPanel;next.toolHotkeys=toolHotkeys;
+        next.toolsEdge=toolToolbar.edge;next.toolsX=toolToolbar.floatingPos.x;next.toolsY=toolToolbar.floatingPos.y;
         next.volume=audio.gain;next.loop=audio.loop;next.pitchBottom=pointer.view.bottom;
+        next.showSpectrogram=showSpectrogram;next.spectrumMode=pointer.view.linear;next.suppressConversionWarning=suppressConversionWarning;
+        next.undoSteps=pointer.history.limit();next.showBrushPanel=showBrushPanel;next.showLayersPanel=showLayersPanel;next.showWaveformPanel=showWaveformPanel;
         next.pitchZoom=pointer.view.zoom;
         next.timeStart=pointer.time.start;
         next.timeZoom=pointer.time.zoom;
@@ -387,18 +466,33 @@ int run(bool smoke,bool performance=false) {
         }
         return next;
     };
-    Rect radiusControl,pressureControl,centerControl,defaultScaleControl,volumeControl,importCancelControl,zoomControl,zoomResetControl,canvasZoomControl,unsavedCancelControl;
-    Rect meterControl,tempoControl,tempoInputControl,rulerControl,timeViewControl,seekControl,playbackControl,canvasResetControl;
-    Rect colorPickerControl,waveformControl;
+    Rect radiusControl,pressureControl,centerControl,resetViewControl,volumeControl,importCancelControl,zoomControl,canvasZoomControl,unsavedCancelControl;
+    Rect meterControl,tempoControl,tempoInputControl,rulerControl,timeViewControl,playheadControl,playbackControl,playButtonControl,endButtonControl,loopControl,truncateControl;
+    float viewGrabOffset=0;
+    Rect modeControl,spectrumModeOption,conversionOkControl,conversionCancelControl,conversionSuppressControl;
+    uint64_t renamingLayer=0,revealedLayer=0;bool focusLayerName=false;std::array<char,129> layerNameDraft{};
+    std::array<Rect,3> toolControls;
+    std::array<Rect,Spectrogram::maxLayers> layerTitleControls,layerMuteControls,layerVolumeControls,layerCardControls,layerVisibilityControls;
+    Rect brushPreviewControl;
+    Rect viewMenuControl;
+    Rect colorPickerControl,waveformControl,layerAddControl,layerRemoveControl,layerMuteControl,phaseControl,spectrogramControl;
     std::array<Rect,MusicalGrid::meters.size()> meterOptions;
     std::vector<float> smokePainted;
     std::vector<float> smokeGestureImage;Brush smokeGestureBrush;
+    bool smokeNavigationPlaying=false;
+    std::optional<Spectrogram> smokeBeforeVisibility;
+    std::shared_ptr<const std::vector<float>> smokeVisibilityPcm;
+    unsigned smokeVisibilityRequests=0,smokeHiddenRevision=0;Uint64 smokeVisibilityDeadline=0;
+    std::vector<uint32_t> smokeVisiblePixels;
+    int smokeDockStage=0;bool smokeDockVerified=false;std::optional<Spectrogram> smokeBeforeDock;ImVec2 smokeDockFrom{},smokeDockTo{};
     bool smokePlayback=false,smokePlaybackStarted=false,smokeDefaultScaleVerified=false;
     unsigned smokeRenderCount=0;
-    CanvasRaster canvasRaster;
+    CanvasRaster canvasRaster,spectrumRaster;
+    unsigned rasterDocumentRevision=0,visibilityRevision=0;bool paintRasterWasActive=false;
     BrushPreview cursorPreview;
     Uint64 performanceStart=SDL_GetTicksNS(),rasterNs=0;
-    bool running=true;int frames=0;std::string status="Draw a sound. Press Space to listen.";
+    bool running=layerIcons.valid();int frames=0;std::string status;
+    if(!running) {SDL_Log("Could not create embedded layer icon textures: %s",SDL_GetError());result=1;}
     SDL_Process* encoder=nullptr;
     FilePicker picker;std::future<ImportResult> importJob;
     std::shared_ptr<ImportControl> importControl;
@@ -408,8 +502,22 @@ int run(bool smoke,bool performance=false) {
     DocumentAction pendingAction=DocumentAction::None;
     std::string pendingOpenPath,titleCache;
     bool saveThenContinue=false;
+    std::optional<bool> pendingDrawingMode;
+    int conversionLayer=0;
+    bool conversionDontShowDraft=false;
+    auto applyDrawingMode=[&](int index,bool spectral) {
+        if(index<0 || index>=image.layerCount() || image.layer(index).spectralMode==spectral) return;
+        pointer.finish(audio,image);pointer.history.begin(image);
+        image.layer(index).setSpectralMode(spectral);
+        if(spectral && !image.layer(index).phaseSeed) image.layer(index).phaseSeed=newPhaseSeed();
+        pointer.view.setLinear(image.selected().spectralMode);
+        if(pointer.history.commit(image)) audio.requestRender(image);
+    };
     int smokeProjectStage=0,smokeProjectFrame=0;
-    bool smokeProjectVerified=false;
+    bool smokeProjectVerified=false,smokeLayersVerified=false;
+    bool smokeModesVerified=false;int smokeModeFrame=-1;unsigned smokeModeSpectrumRevision=0;
+    int smokeLayerFrame=-1;unsigned smokeSpectrumRevision=0;uint32_t smokeLayerSeed=0;
+    std::optional<Spectrogram> smokeLayerBefore,smokeModeBefore;
     std::optional<Spectrogram> smokeProjectImage;
     bool draggingFile=false,dropSelected=false;
     bool smokeDropStarted=false,smokeDropVerified=false;
@@ -449,7 +557,7 @@ int run(bool smoke,bool performance=false) {
         auto action=pendingAction;auto path=pendingOpenPath;
         pendingAction=DocumentAction::None;pendingOpenPath.clear();saveThenContinue=false;
         if(action==DocumentAction::New) {
-            pointer.finish(audio,image);image=Spectrogram{};pointer.history=EditHistory{};
+            pointer.finish(audio,image);bool spectrum=image.selected().spectralMode;image=Spectrogram{};image.setSpectralMode(spectrum);if(drawBrush.randomPhase) image.phaseSeed=newPhaseSeed();pointer.history=EditHistory{pointer.history.limit()};
             audio.installImport(std::vector<float>(Spectrogram::sampleCount,0));pointer.time.start=0;
             projectFile.clear();savedImage=image;status="New project.";
         } else if(action==DocumentAction::Open) {
@@ -458,6 +566,7 @@ int run(bool smoke,bool performance=false) {
         } else if(action==DocumentAction::Exit) running=false;
     };
     auto requestAction=[&](DocumentAction action,std::string path=std::string{}) {
+        if(pendingDrawingMode) {pendingDrawingMode.reset();conversionDontShowDraft=false;}
         if(picker.busy() || (encoder && action!=DocumentAction::Exit) || pendingAction!=DocumentAction::None) return;
         pointer.finish(audio,image);pendingAction=action;pendingOpenPath=std::move(path);
         if(!dirty()) applyPending();
@@ -487,6 +596,9 @@ int run(bool smoke,bool performance=false) {
         }
         if(e.type!=SDL_EVENT_KEY_DOWN || e.key.repeat) return;
         auto mod=e.key.mod;
+        if(!ImGui::GetIO().WantTextInput && !(mod&SDL_KMOD_GUI)) {
+            for(int i=0;i<3;++i) if(toolHotkeys[size_t(i)]==ToolHotkey{e.key.key,normalizedModifiers(mod)}) {chooseTool(i);return;}
+        }
         if(mod & (SDL_KMOD_ALT|SDL_KMOD_GUI)) return;
         if(mod&SDL_KMOD_CTRL) {
             if(e.key.key==SDLK_S) {saveDocument((mod&SDL_KMOD_SHIFT)!=0);return;}
@@ -507,22 +619,24 @@ int run(bool smoke,bool performance=false) {
             pointer.finish(audio,image);
             bool changed=e.key.key==SDLK_Z?pointer.history.undo(image):pointer.history.redo(image);
             if(changed) audio.requestRender(image);
-        } else if(!(mod & SDL_KMOD_CTRL)) {
-            if(e.key.key==SDLK_B || e.key.key==SDLK_E) {
-                pointer.finish(audio,image);
-                eraseTool=e.key.key==SDLK_E;
-            }
         }
+    };
+    auto overPanel=[&](ImVec2 point) {
+        for(const char* name:std::array{"Brush","Layers","Waveform","Tools"}) {
+            auto* panel=ImGui::FindWindowByName(name);
+            if(panel && panel->WasActive && !panel->Hidden && panel->Rect().Contains(point)) return true;
+        }
+        return false;
     };
     auto dispatch=[&](const SDL_Event& e) {
         PenHistory::Packet penPacket;
         if(penHistory.take(e,penPacket)) {
-            pointer.historyPacket(penPacket,!importJob.valid() && pendingAction==DocumentAction::None && !picker.busy(),
+            pointer.historyPacket(penPacket,!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel),
                                   image,canvas,activeBrush(),audio);
             return;
         }
         if(e.type>=SDL_EVENT_DROP_FILE && e.type<=SDL_EVENT_DROP_POSITION) {
-            if(importJob.valid() || pendingAction!=DocumentAction::None || picker.busy()) {if(e.type==SDL_EVENT_DROP_COMPLETE) draggingFile=false;return;}
+            if(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy()) {if(e.type==SDL_EVENT_DROP_COMPLETE) draggingFile=false;return;}
             if(e.drop.windowID && e.drop.windowID!=SDL_GetWindowID(window)) return;
             if(e.type==SDL_EVENT_DROP_BEGIN) {draggingFile=true;dropSelected=false;}
             else if(e.type==SDL_EVENT_DROP_POSITION) draggingFile=true;
@@ -535,12 +649,40 @@ int run(bool smoke,bool performance=false) {
         }
         // Reserve Space for canvas panning/tap playback, avoiding focused-widget activation.
         if(!((e.type==SDL_EVENT_KEY_DOWN || e.type==SDL_EVENT_KEY_UP) && e.key.key==SDLK_SPACE && !ImGui::GetIO().WantTextInput)) penUi.process(e);
+        if(captureToolHotkey>=0 && (e.type==SDL_EVENT_KEY_DOWN || e.type==SDL_EVENT_KEY_UP)) {
+            if(e.type==SDL_EVENT_KEY_UP || e.key.repeat) return;
+            if(e.key.key==SDLK_ESCAPE) {captureToolHotkey=-1;return;}
+            auto key=e.key.key;int mods=normalizedModifiers(e.key.mod);
+            if(key==SDLK_LCTRL || key==SDLK_RCTRL || key==SDLK_LSHIFT || key==SDLK_RSHIFT || key==SDLK_LALT || key==SDLK_RALT || key==SDLK_LGUI || key==SDLK_RGUI) return;
+            bool reserved=key==SDLK_SPACE || (e.key.mod&SDL_KMOD_GUI) ||
+                ((mods&1) && (key==SDLK_S || key==SDLK_N || key==SDLK_O || key==SDLK_Z || key==SDLK_Y));
+            ToolHotkey binding{key,mods};
+            for(int i=0;i<3;++i) if(i!=captureToolHotkey && toolHotkeys[size_t(i)]==binding) reserved=true;
+            if(reserved) hotkeyMessage="That shortcut is reserved or already assigned.";
+            else {toolHotkeys[size_t(captureToolHotkey)]=binding;captureToolHotkey=-1;}
+            return;
+        }
         if(importJob.valid()) {
             if(e.type==SDL_EVENT_KEY_DOWN && e.key.key==SDLK_ESCAPE && !e.key.repeat) importControl->cancelRequested=true;
             return;
         }
-        if(pendingAction!=DocumentAction::None || picker.busy()) return;
-        shortcut(e);pointer.event(e,image,canvas,activeBrush(),audio);
+        if(pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy() || ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel)) return;
+        shortcut(e);pointer.view.setLinear(image.selected().spectralMode);
+        // SDL may deliver a new position before ImGui has updated HoveredWindow.
+        // Hit-test panel geometry using the event itself, and keep active canvas
+        // drags captured when they cross a floating panel.
+        ImVec2 eventPoint{pointer.x,pointer.y};bool positional=true;
+        switch(e.type) {
+        case SDL_EVENT_MOUSE_MOTION:eventPoint={e.motion.x,e.motion.y};break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:case SDL_EVENT_MOUSE_BUTTON_UP:eventPoint={e.button.x,e.button.y};break;
+        case SDL_EVENT_PEN_MOTION:eventPoint={e.pmotion.x,e.pmotion.y};break;
+        case SDL_EVENT_PEN_DOWN:case SDL_EVENT_PEN_UP:eventPoint={e.ptouch.x,e.ptouch.y};break;
+        case SDL_EVENT_PEN_AXIS:eventPoint={e.paxis.x,e.paxis.y};break;
+        case SDL_EVENT_MOUSE_WHEEL:break;
+        default:positional=false;break;
+        }
+        if(positional && !pointer.captured && !pointer.panning && !pointer.zooming && !pointer.gesture.active() && overPanel(eventPoint)) return;
+        pointer.event(e,image,canvas,activeBrush(),audio);
     };
     if(performance) {
         image.enableColor();
@@ -548,9 +690,17 @@ int run(bool smoke,bool performance=false) {
             image.energy[size_t(row)*image.width+x]=.4f;
             image.timbre[size_t(row)*image.width+x]={0,.2f,.2f};
         }
+        if(spectralPerformance) {image.setSpectralMode(true);image.phaseSeed=123;}
         audio.requestRender(image);
     }
     while(running) {
+        if(performance && eraserPerformance && frames>=3) {
+            SDL_Event input{};input.type=frames==3?SDL_EVENT_MOUSE_BUTTON_DOWN:SDL_EVENT_MOUSE_MOTION;
+            float x=canvas.min.x+canvas.w()*(.5f+.15f*std::sin(frames*.04f)),y=canvas.min.y+canvas.h()*pointer.view.normalizedY(420);
+            if(frames==3) {input.button.button=SDL_BUTTON_LEFT;input.button.x=x;input.button.y=y;}
+            else {input.motion.x=x;input.motion.y=y;}
+            pointer.event(input,image,canvas,activeBrush(),audio);
+        }
         if(smoke && frames==1) {
             {
                 PointerInput input;Spectrogram curved;Brush tool;tool.radius=3;tool.softness=0;
@@ -619,6 +769,15 @@ int run(bool smoke,bool performance=false) {
                 float expected=erase?(usePressure?.75f:0.0f):(usePressure?.25f:1.0f);
                 if(std::abs(actual-expected)>.0001f) {SDL_Log("Pressure opacity smoke check failed");result=5;running=false;}
             }
+            {
+                Spectrogram blank;PointerInput eraser;Brush tool{24,.65f,true,false};
+                eraser.down=true;eraser.captured=true;eraser.pressure=1;
+                eraser.x=(canvas.min.x+canvas.max.x)*.5f;eraser.y=(canvas.min.y+canvas.max.y)*.5f;
+                auto requests=audio.requestedCount();eraser.paint(blank,canvas,tool);eraser.updateAudio(audio,blank);
+                if(eraser.history.hasTransaction() || eraser.modified || eraser.paintRevision || requests!=audio.requestedCount()) {
+                    SDL_Log("Unchanged erasing must not allocate history or queue audio rendering");result=13;running=false;
+                }
+            }
             audio.loop=true;
             smokePainted=image.energy;smokePlayback=true;
         }
@@ -684,10 +843,13 @@ int run(bool smoke,bool performance=false) {
             }
             float centerX=(centerControl.min.x+centerControl.max.x)/2;
             float centerY=(centerControl.min.y+centerControl.max.y)/2;
-            if(frames==37) penEvent(SDL_EVENT_PEN_DOWN,centerX,centerY);
-            if(frames==39) penEvent(SDL_EVENT_PEN_UP,centerX,centerY);
+            float viewX=(viewMenuControl.min.x+viewMenuControl.max.x)*.5f,viewY=(viewMenuControl.min.y+viewMenuControl.max.y)*.5f;
+            if(frames==37) penEvent(SDL_EVENT_PEN_DOWN,viewX,viewY);
+            if(frames==38) penEvent(SDL_EVENT_PEN_UP,viewX,viewY);
+            if(frames==39) penEvent(SDL_EVENT_PEN_DOWN,centerX,centerY);
+            if(frames==40) penEvent(SDL_EVENT_PEN_UP,centerX,centerY);
             if(frames==42) {
-                verify(pointer.view.bottom==0,"Native pen Center button did not reset the viewport");
+                verify(pointer.view.bottom==0,"View Full range did not reset the viewport");
                 t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);
                 drawBrush.radius=14;drawBrush.pressureOpacity=true;
             }
@@ -737,17 +899,14 @@ int run(bool smoke,bool performance=false) {
                 t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);
             }
             float zy=(zoomControl.min.y+zoomControl.max.y)/2;
-            if(frames==82) penEvent(SDL_EVENT_PEN_DOWN,zoomControl.min.x+170,zy);
-            if(frames==83) penEvent(SDL_EVENT_PEN_MOTION,zoomControl.min.x+180,zy);
-            if(frames==84) penEvent(SDL_EVENT_PEN_UP,zoomControl.min.x+180,zy);
+            if(frames==82) penEvent(SDL_EVENT_PEN_DOWN,zoomControl.min.x+140,zy);
+            if(frames==83) penEvent(SDL_EVENT_PEN_MOTION,zoomControl.min.x+156,zy);
+            if(frames==84) penEvent(SDL_EVENT_PEN_UP,zoomControl.min.x+156,zy);
             if(frames==87) verify(pointer.time.zoom>1 && image.energy==smokeGestureImage && audio.playing==smokePlayback,
                                  "Horizontal zoom did not magnify the view or changed content/playback");
-            float resetX=(zoomResetControl.min.x+zoomResetControl.max.x)/2;
-            float resetY=(zoomResetControl.min.y+zoomResetControl.max.y)/2;
-            if(frames==89) penEvent(SDL_EVENT_PEN_DOWN,resetX,resetY);
-            if(frames==91) penEvent(SDL_EVENT_PEN_UP,resetX,resetY);
+            if(frames==89) pointer.time.zoomAtPlayhead(1,audio.position()); // Set up the following zoom gesture checks.
             if(frames==94) {
-                verify(pointer.time.zoom==1 && pointer.time.span()==2,"Horizontal 1x reset did not restore the original scale");
+                verify(pointer.time.zoom==1 && pointer.time.span()==2,"Zoom gesture setup must use the original time scale");
                 t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);
                 auto canvasKey=[&](SDL_Keycode key,bool down,SDL_Keymod mod) {
                     SDL_Event k{};k.type=down?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;k.key.key=key;k.key.mod=mod;dispatch(k);
@@ -761,7 +920,7 @@ int run(bool smoke,bool performance=false) {
                 canvasKey(SDLK_SPACE,true,SDL_KMOD_CTRL);
                 mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,cy,zx);
                 mouse(SDL_EVENT_MOUSE_MOTION,cy+20,zx+200);
-                verify(pointer.zooming && pointer.view.zoom==2 && pointer.time.zoom==2,"Ctrl+Space mouse drag must zoom both axes");
+                verify(pointer.zooming && std::abs(pointer.view.zoom-2)<.00001f && std::abs(pointer.time.zoom-2)<.00001f,"Ctrl+Space mouse drag must zoom both axes");
                 verify(std::abs(pointer.time.timeAt(anchorX)-timeAnchor)<.0001f &&
                        std::abs(pointer.view.rowAt(anchorY)-pitchAnchor)<.0001f,"Canvas gesture must anchor time and pitch to the initial cursor position");
                 mouse(SDL_EVENT_MOUSE_MOTION,cy-20,zx);
@@ -774,12 +933,12 @@ int run(bool smoke,bool performance=false) {
                 // Pen follows the same shortcut; focus loss must end the gesture.
                 canvasKey(SDLK_SPACE,true,SDL_KMOD_CTRL);
                 penEvent(SDL_EVENT_PEN_DOWN,zx,cy);penEvent(SDL_EVENT_PEN_MOTION,zx+200,cy);
-                verify(pointer.zooming && pointer.view.zoom==2,"Ctrl+Space pen drag must zoom");
+                verify(pointer.zooming && std::abs(pointer.view.zoom-2)<.00001f,"Ctrl+Space pen drag must zoom");
                 t.type=SDL_EVENT_WINDOW_FOCUS_LOST;dispatch(t);
                 verify(!pointer.zooming && !pointer.spaceHeld && !pointer.down,"Focus loss must cancel canvas zoom");
                 canvasKey(SDLK_ESCAPE,true,SDL_KMOD_NONE);
                 canvasKey(SDLK_ESCAPE,false,SDL_KMOD_NONE);
-                verify(pointer.view.zoom==1 && pointer.time.zoom==2,"Escape must reset vertical zoom without changing horizontal zoom");
+                verify(pointer.view.zoom==1 && std::abs(pointer.time.zoom-2)<.00001f,"Escape must reset vertical zoom without changing horizontal zoom");
                 pointer.view.reset();pointer.time=TimeViewport{};
                 // Compare wobbly Shift drags with unconstrained, perfectly level strokes.
                 AudioEngine snapAudio;
@@ -828,9 +987,9 @@ int run(bool smoke,bool performance=false) {
                 }
             }
             float czy=(canvasZoomControl.min.y+canvasZoomControl.max.y)/2;
-            if(frames==96) penEvent(SDL_EVENT_PEN_DOWN,canvasZoomControl.min.x+145,czy);
-            if(frames==98) penEvent(SDL_EVENT_PEN_MOTION,canvasZoomControl.min.x+155,czy);
-            if(frames==99) penEvent(SDL_EVENT_PEN_UP,canvasZoomControl.min.x+155,czy);
+            if(frames==96) penEvent(SDL_EVENT_PEN_DOWN,canvasZoomControl.min.x+140,czy);
+            if(frames==98) penEvent(SDL_EVENT_PEN_MOTION,canvasZoomControl.min.x+156,czy);
+            if(frames==99) penEvent(SDL_EVENT_PEN_UP,canvasZoomControl.min.x+156,czy);
             if(frames==102) {
                 verify(pointer.view.zoom>1 && std::abs(pointer.time.zoom-pointer.view.zoom)<.0001f,
                        "Canvas zoom slider must scale time and note spacing together");
@@ -848,12 +1007,15 @@ int run(bool smoke,bool performance=false) {
             if(frames==105) {
                 SDL_Event shift{};shift.type=SDL_EVENT_KEY_UP;shift.key.key=SDLK_LSHIFT;dispatch(shift);
                 verify(!pointer.noteLocked,"Shift release must unlock the cursor");
-                verify(canvasResetControl.max.y<canvas.min.y && zoomControl.max.y<canvas.min.y && canvasZoomControl.max.y<canvas.min.y,
+                verify(centerControl.max.y<canvas.min.y && zoomControl.max.y<canvas.min.y && canvasZoomControl.max.y<canvas.min.y,
                        "Reset and zoom controls must be above the canvas");
                 verify(meterControl.max.y<canvas.min.y && tempoControl.max.y<canvas.min.y && tempoInputControl.max.y<canvas.min.y,
                        "Meter and tempo controls must be above the canvas");
-                verify(rulerControl.max.y<timeViewControl.min.y && timeViewControl.max.y<seekControl.min.y && seekControl.max.y<playbackControl.min.y,
-                       "Timeline, time-view slider, playback slider, and playback buttons must appear in that order");
+                verify(std::abs(meterControl.min.y-spectrogramControl.min.y)<1 && std::abs(modeControl.min.y-meterControl.min.y)<1 &&
+                       std::abs(modeControl.max.x-ImGui::FindWindowByName("Canvas")->WorkRect.Max.x)<2,
+                       "Spectrogram and Mode must share the meter row and align to its right edge");
+                verify(timeViewControl.max.y<canvas.min.y && canvas.max.y<rulerControl.min.y && rulerControl.max.y<playbackControl.min.y,
+                       "The sample overview must precede the canvas, timeline, and playback buttons");
             }
             auto tapPen=[&](const Rect& control,bool down) {
                 penEvent(down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP,(control.min.x+control.max.x)*.5f,(control.min.y+control.max.y)*.5f);
@@ -864,9 +1026,9 @@ int run(bool smoke,bool performance=false) {
             if(frames==112) tapPen(meterOptions[1],false);
             if(frames==115) verify(musicalGrid.meter==1,"Meter dropdown must select 3/4 with native pen input");
             float ty=(tempoControl.min.y+tempoControl.max.y)*.5f;
-            if(frames==116) penEvent(SDL_EVENT_PEN_DOWN,tempoControl.min.x+80,ty);
-            if(frames==118) penEvent(SDL_EVENT_PEN_MOTION,tempoControl.min.x+140,ty);
-            if(frames==119) penEvent(SDL_EVENT_PEN_UP,tempoControl.min.x+140,ty);
+            if(frames==116) penEvent(SDL_EVENT_PEN_DOWN,tempoControl.min.x+30,ty);
+            if(frames==118) penEvent(SDL_EVENT_PEN_MOTION,tempoControl.min.x+65,ty);
+            if(frames==119) penEvent(SDL_EVENT_PEN_UP,tempoControl.min.x+65,ty);
             if(frames==121) verify(musicalGrid.tempo>150,"Tempo slider must adjust BPM");
             if(frames==123) tapPen(tempoInputControl,true);
             if(frames==124) tapPen(tempoInputControl,false);
@@ -887,7 +1049,8 @@ int run(bool smoke,bool performance=false) {
             if(frames==133) pointer.time.setZoom(1);
             if(frames==132) SDL_SetWindowSize(window,1024,720);
             auto pickWave=[&](float x,float y,bool down) {
-                penEvent(down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP,colorPickerControl.min.x+x,colorPickerControl.min.y+y);
+                float width=colorPickerControl.w(),height=(width-12)*std::sqrt(3.0f)*.5f;
+                penEvent(down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP,colorPickerControl.min.x+6+(x-12)/120*(width-12),colorPickerControl.min.y+16+(y-20)/97*height);
             };
             auto useMouse=[&] {
                 t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);
@@ -897,8 +1060,17 @@ int run(bool smoke,bool performance=false) {
             if(frames==136) pickWave(72,117,false);
             if(frames==138) {
                 verify(drawBrush.wave.weights().triangle>.99f,"Cyan picker midpoint must select triangle timbre");
-                verify(colorPickerControl.max.y<canvas.min.y && waveformControl.max.y<canvas.min.y && waveformControl.max.x<=1024,
-                       "Picker and waveform preview must fit the top-right header at minimum width");
+                verify(colorPickerControl.min.x>=canvas.max.x && waveformControl.max.x<=1024,
+                       "Picker and waveform preview must fit the right dock at minimum width");
+                float side=colorPickerControl.w()-12,triangleHeight=colorPickerControl.h()-34;
+                verify(std::abs(triangleHeight-side*std::sqrt(3.0f)*.5f)<.001f && waveformControl.max.y<ImGui::FindWindowByName("Waveform")->Pos.y+ImGui::FindWindowByName("Waveform")->Size.y-20,
+                       "Waveform triangle must stay equilateral and leave room for the preview and phase control");
+                auto headerBottom=[&](const char* name) {
+                    auto* window=ImGui::FindWindowByName(name);
+                    return window->DockNode && window->DockNode->TabBar?window->DockNode->TabBar->BarRect.Max.y:window->Pos.y+window->TitleBarHeight;
+                };
+                verify(brushPreviewControl.min.y>=headerBottom("Brush")+8 && colorPickerControl.min.y>=headerBottom("Waveform")+8 && layerCardControls[0].min.y>=headerBottom("Layers")+8,
+                       "Every dock panel must leave a margin below its header");
                 smokeBeforeTimbre=image;useMouse();
             }
             if(frames==139) mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,canvas.max.y-40,canvas.min.x+140);
@@ -942,13 +1114,15 @@ int run(bool smoke,bool performance=false) {
                 verify(smokeColored && image==*smokeColored && audio.playing==smokePlayback,"Picker editing must not paint or stop playback");
                 useMouse();
             }
-            float defaultX=(defaultScaleControl.min.x+defaultScaleControl.max.x)/2;
-            float defaultY=(defaultScaleControl.min.y+defaultScaleControl.max.y)/2;
-            if(frames==168) penEvent(SDL_EVENT_PEN_DOWN,defaultX,defaultY);
+            float defaultX=(resetViewControl.min.x+resetViewControl.max.x)/2;
+            float defaultY=(resetViewControl.min.y+resetViewControl.max.y)/2;
+            if(frames==167) penEvent(SDL_EVENT_PEN_DOWN,viewX,viewY);
+            if(frames==168) penEvent(SDL_EVENT_PEN_UP,viewX,viewY);
+            if(frames==169) penEvent(SDL_EVENT_PEN_DOWN,defaultX,defaultY);
             if(frames==170) penEvent(SDL_EVENT_PEN_UP,defaultX,defaultY);
             if(frames==172) {
                 verify(pointer.view.zoom==PitchViewport::initialZoom && pointer.time.zoom==TimeViewport::initialZoom,
-                       "Default scale button must restore 3x canvas zoom and 0.87x horizontal scale");
+                       "View Reset View must restore 3x canvas zoom and 0.87x horizontal scale");
                 pointer.time.start=-pointer.time.span()*.25f;
                 smokeDefaultScaleVerified=true;
             }
@@ -1030,7 +1204,116 @@ int run(bool smoke,bool performance=false) {
             if(!projectFile.empty() || dirty() || audio.contentDuration()!=0) {SDL_Log("New project smoke check failed");result=9;running=false;}
             requestAction(DocumentAction::Open,"smoke-project.ssk");smokeProjectStage=4;
         }
-        pointer.updateAudio(audio,image);
+        if(smoke && smokeProjectVerified && !smokeLayersVerified && !importJob.valid()) {
+            auto verify=[&](bool ok,const char* message) {if(!ok) {SDL_Log("%s",message);result=11;running=false;}};
+            auto penTap=[&](const Rect& control,bool down) {
+                SDL_Event tap{};tap.type=down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP;tap.ptouch.which=777;tap.ptouch.windowID=SDL_GetWindowID(window);
+                tap.ptouch.x=(control.min.x+control.max.x)/2;tap.ptouch.y=(control.min.y+control.max.y)/2;dispatch(tap);
+            };
+            auto mouse=[&](SDL_EventType type,float fraction) {
+                SDL_Event event{};event.type=type;float x=canvas.min.x+canvas.w()*fraction,y=canvas.min.y+canvas.h()*.5f;
+                if(type==SDL_EVENT_MOUSE_MOTION) {event.motion.x=x;event.motion.y=y;}
+                else {event.button.button=SDL_BUTTON_LEFT;event.button.x=x;event.button.y=y;}
+                dispatch(event);
+            };
+            if(smokeLayerFrame<0) {smokeLayerFrame=frames;smokeLayerBefore=image;penTap(layerAddControl,true);}
+            int step=frames-smokeLayerFrame;
+            if(step==2) penTap(layerAddControl,false);
+            if(step==4) {verify(image.layerCount()==2 && image.selectedLayer==1 && image.selected().visible && !image.selected().muted,"Layer add must select a new independent paint grid");penTap(phaseControl,true);}
+            if(step==6) penTap(phaseControl,false);
+            if(step==8) {
+                verify(image.selected().phaseSeed!=0 && image.phaseSeed==0,"Phase checkbox must affect only the selected layer");smokeLayerSeed=image.selected().phaseSeed;
+                SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
+                mouse(SDL_EVENT_MOUSE_MOTION,.45f);mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,.45f);
+            }
+            if(step==10) mouse(SDL_EVENT_MOUSE_MOTION,.65f);
+            if(step==12) mouse(SDL_EVENT_MOUSE_BUTTON_UP,.65f);
+            if(step==14) {
+                verify(image.energy==smokeLayerBefore->energy && *std::max_element(image.selected().energy.begin(),image.selected().energy.end())>0,
+                       "Layered drawing must preserve the original paint");penTap(layerRemoveControl,true);
+            }
+            if(step==16) penTap(layerRemoveControl,false);
+            if(step==18) {
+                verify(image.layerCount()==1,"Layer removal must remove only the selected track");
+                SDL_Event key{};key.type=SDL_EVENT_KEY_DOWN;key.key.key=SDLK_Z;key.key.mod=SDL_KMOD_CTRL;dispatch(key);
+                verify(image.layerCount()==2 && image.selected().phaseSeed==smokeLayerSeed,"Undo must restore deleted layer paint and phase");
+            }
+            if(step==22) penTap(layerMuteControl,true);
+            if(step==24) penTap(layerMuteControl,false);
+            if(step==26) {verify(image.selected().muted && !image.muted,"Speaker icon must mute only the selected track");smokeSpectrumRevision=spectrumView.snapshot().revision;penTap(spectrogramControl,true);}
+            if(step==28) penTap(spectrogramControl,false);
+            if(step>=30) {
+                verify(showSpectrogram,"Rendered spectrogram checkbox must toggle the canvas view");
+                spectrumView.request(audio.samples());
+                auto snapshot=spectrumView.snapshot();
+                if(snapshot.image && snapshot.revision>smokeSpectrumRevision && !snapshot.updating && !audio.rendering) {
+                    SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
+                    mouse(SDL_EVENT_MOUSE_MOTION,.8f);smokeLayersVerified=true;
+                }
+            }
+        }
+        if(smoke && smokeLayersVerified && !smokeModesVerified) {
+            auto verify=[&](bool ok,const char* message) {if(!ok) {SDL_Log("%s",message);result=12;running=false;}};
+            auto penTap=[&](const Rect& control,bool down) {
+                SDL_Event tap{};tap.type=down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP;tap.ptouch.which=777;tap.ptouch.windowID=SDL_GetWindowID(window);
+                tap.ptouch.x=(control.min.x+control.max.x)/2;tap.ptouch.y=(control.min.y+control.max.y)/2;dispatch(tap);
+            };
+            auto mouse=[&](SDL_EventType type,float fraction) {
+                SDL_Event event{};event.type=type;float x=canvas.min.x+canvas.w()*fraction,y=canvas.min.y+canvas.h()*.5f;
+                if(type==SDL_EVENT_MOUSE_MOTION) {event.motion.x=x;event.motion.y=y;}
+                else {event.button.button=SDL_BUTTON_LEFT;event.button.x=x;event.button.y=y;}
+                dispatch(event);
+            };
+            if(smokeModeFrame<0) {smokeModeFrame=frames;smokeModeBefore=image;penTap(modeControl,true);}
+            int step=frames-smokeModeFrame;
+            if(step==2) penTap(modeControl,false);
+            if(step==4) penTap(spectrumModeOption,true);
+            if(step==6) penTap(spectrumModeOption,false);
+            if(step==8) {
+                verify(pendingDrawingMode && image==*smokeModeBefore && !pointer.view.linear,"Conversion warning must defer all document and scale changes");penTap(conversionCancelControl,true);
+            }
+            if(step==10) penTap(conversionCancelControl,false);
+            if(step==12) {verify(!pendingDrawingMode && image==*smokeModeBefore && !suppressConversionWarning,"Cancel must preserve paint, mode, and warning preferences");penTap(modeControl,true);}
+            if(step==14) penTap(modeControl,false);
+            if(step==16) penTap(spectrumModeOption,true);
+            if(step==18) penTap(spectrumModeOption,false);
+            if(step==20) penTap(conversionSuppressControl,true);
+            if(step==22) penTap(conversionSuppressControl,false);
+            if(step==24) penTap(conversionOkControl,true);
+            if(step==26) penTap(conversionOkControl,false);
+            if(step==28) {
+                verify(!pendingDrawingMode && suppressConversionWarning && image.selected().spectralMode && image.selected().rowCount()==Spectrogram::spectrumRows && pointer.view.linear,
+                       "Spectrum mode must select FFT-bin painting and a linear Hz scale");penTap(layerMuteControl,true);
+            }
+            if(step==30) penTap(layerMuteControl,false);
+            if(step==32) penTap(spectrogramControl,true);
+            if(step==34) penTap(spectrogramControl,false);
+            if(step==36) {
+                verify(!showSpectrogram && !image.selected().muted,"Spectrum paint must remain editable in the paint view");
+                SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
+                drawBrush.radius=3;mouse(SDL_EVENT_MOUSE_MOTION,.35f);
+                SDL_Event key{};key.type=SDL_EVENT_KEY_DOWN;key.key.key=SDLK_LSHIFT;key.key.mod=SDL_KMOD_SHIFT;dispatch(key);
+                mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,.35f);
+            }
+            if(step==38) mouse(SDL_EVENT_MOUSE_MOTION,.65f);
+            if(step==40) {
+                mouse(SDL_EVENT_MOUSE_BUTTON_UP,.65f);SDL_Event key{};key.type=SDL_EVENT_KEY_UP;key.key.key=SDLK_LSHIFT;dispatch(key);
+            }
+            if(step==42) {
+                verify(image.energy==smokeLayerBefore->energy,"Spectrum strokes must preserve other layers");
+                smokeModeSpectrumRevision=spectrumView.snapshot().revision;penTap(spectrogramControl,true);
+            }
+            if(step==44) penTap(spectrogramControl,false);
+            if(step>=46) {
+                spectrumView.request(audio.samples());auto snapshot=spectrumView.snapshot();
+                if(snapshot.image && snapshot.revision>smokeModeSpectrumRevision && !snapshot.updating && !audio.rendering) {
+                    verify(showSpectrogram,"Spectrum mode must also display actual audio on the Hz scale");
+                    SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
+                    mouse(SDL_EVENT_MOUSE_MOTION,.8f);smokeModesVerified=true;
+                }
+            }
+        }
+        pointer.updateAudio(audio,image,showSpectrogram?33:50);
         if(auto choice=picker.poll()) {
             if(!choice->error.empty()) status=choice->error;
             else if(!choice->path.empty()) {
@@ -1066,7 +1349,7 @@ int run(bool smoke,bool performance=false) {
                 pointer.finish(audio,image);
                 if(!importIsProject) pointer.history.begin(image);
                 image=std::move(*imported.image);
-                if(importIsProject) {pointer.history=EditHistory{};projectFile=filePath(importName);savedImage=image;status="Project opened.";}
+                if(importIsProject) {pointer.history=EditHistory{pointer.history.limit()};projectFile=filePath(importName);savedImage=image;status="Project opened.";}
                 else {pointer.history.commit(image);status="Imported audio. Draw or erase to edit.";}
                 audio.installImport(std::move(imported.audio));pointer.time.start=0;
                 if(smoke && !importIsProject && smokeBeforeCancel) {SDL_Log("Smoke import completed before Cancel was handled");result=8;running=false;}
@@ -1098,108 +1381,587 @@ int run(bool smoke,bool performance=false) {
         if(smoke && smokeProjectStage==1 && frames==smokeProjectFrame+1) {
             SDL_Event focus{};focus.type=SDL_EVENT_WINDOW_FOCUS_GAINED;dispatch(focus);
         }
+        if(smoke && smokeModesVerified && smokeLayersVerified && smokeProjectVerified && !audio.rendering && !smokeDockVerified) {
+            auto* panel=ImGui::FindWindowByName("Brush");
+            auto sendMouse=[&](SDL_EventType type,ImVec2 point) {
+                SDL_Event e{};e.type=type;
+                if(type==SDL_EVENT_MOUSE_MOTION) {e.motion.windowID=SDL_GetWindowID(window);e.motion.x=point.x;e.motion.y=point.y;}
+                else {e.button.windowID=SDL_GetWindowID(window);e.button.button=SDL_BUTTON_LEFT;e.button.x=point.x;e.button.y=point.y;}
+                dispatch(e);
+                SDL_SetBooleanProperty(SDL_GetGlobalProperties(),"drawdaw.pen_active",true); // Keep OS cursor polling out of synthetic UI input.
+            };
+            if(smokeDockStage==0) {
+                smokeBeforeDock=image;
+                smokeDockFrom={panel->Pos.x+panel->Size.x-45,panel->Pos.y+12};smokeDockTo={canvas.min.x+300,canvas.min.y+30};
+                SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
+                sendMouse(SDL_EVENT_MOUSE_MOTION,smokeDockFrom);
+            }
+            if(smokeDockStage==2) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,smokeDockFrom);
+            if(smokeDockStage==4 || smokeDockStage==5) sendMouse(SDL_EVENT_MOUSE_MOTION,smokeDockTo);
+            if(smokeDockStage==7) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,smokeDockTo);
+            if(smokeDockStage==10) {
+                if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-floating-panel.bmp");SDL_DestroySurface(shot);}
+                if((panel->DockNode && ImGui::DockNodeGetRootNode(panel->DockNode)->IsDockSpace()) || image!=*smokeBeforeDock) {SDL_Log("Dragging empty Brush title-bar space must undock without painting");result=11;running=false;}
+                // Click the floating panel where it overlaps the canvas.
+                sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,{panel->Pos.x+20,panel->Pos.y+50});
+            }
+            if(smokeDockStage==12) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,{panel->Pos.x+20,panel->Pos.y+50});
+            if(smokeDockStage==14) {
+                if(image!=*smokeBeforeDock) {SDL_Log("Floating panel input must not paint through to the canvas");result=11;running=false;}
+                resetDockLayout=true;
+            }
+            if(smokeDockStage==17) {
+                if(!panel->DockId || !ImGui::FindWindowByName("Layers")->DockId) {SDL_Log("Reset panel layout must redock Brush and Layers");result=11;running=false;}
+            }
+            auto* layers=ImGui::FindWindowByName("Layers");
+            if(smokeDockStage==18 || smokeDockStage==30 || smokeDockStage==42) {
+                smokeDockFrom={panel->Pos.x+panel->Size.x-45,panel->Pos.y+12};
+                if(smokeDockStage==18) smokeDockTo={layers->Pos.x+20,layers->Pos.y+layers->Size.y*.5f};
+                if(smokeDockStage==30) smokeDockTo={layers->Pos.x+layers->Size.x*.5f,layers->Pos.y+layers->Size.y-20};
+                if(smokeDockStage==42) smokeDockTo={layers->Pos.x+60,layers->Pos.y+12};
+                sendMouse(SDL_EVENT_MOUSE_MOTION,smokeDockFrom);
+            }
+            if(smokeDockStage==20 || smokeDockStage==32 || smokeDockStage==44) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,smokeDockFrom);
+            if(smokeDockStage==22 || smokeDockStage==23 || smokeDockStage==34 || smokeDockStage==35 || smokeDockStage==46 || smokeDockStage==47)
+                sendMouse(SDL_EVENT_MOUSE_MOTION,smokeDockTo);
+            if(smokeDockStage==25 || smokeDockStage==37 || smokeDockStage==49) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,smokeDockTo);
+            if(smokeDockStage==28 || smokeDockStage==40) {
+                bool side=smokeDockStage==28;
+                auto* parent=panel->DockNode?panel->DockNode->ParentNode:nullptr;
+                bool valid=parent && layers->DockNode && layers->DockNode->ParentNode==parent && parent->SplitAxis==(side?ImGuiAxis_X:ImGuiAxis_Y);
+                if(!valid || image!=*smokeBeforeDock) {SDL_Log("Panel edge drops must create %s docks without painting",side?"side-by-side":"stacked");result=11;running=false;}
+                if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,side?"smoke-panels-side-by-side.bmp":"smoke-panels-stacked.bmp");SDL_DestroySurface(shot);}
+            }
+            if(smokeDockStage==52) {
+                if(!panel->DockNode || panel->DockNode!=layers->DockNode || panel->DockNode->Windows.Size!=2 || image!=*smokeBeforeDock) {
+                    SDL_Log("Dropping onto the tab bar must group panel tabs without painting");result=11;running=false;
+                }
+                resetDockLayout=true;
+            }
+            auto selectedTitle=layerTitleControls[size_t(image.selectedLayer)];
+            ImVec2 namePoint{selectedTitle.min.x+12,(selectedTitle.min.y+selectedTitle.max.y)*.5f};
+            if(smokeDockStage==56) sendMouse(SDL_EVENT_MOUSE_MOTION,namePoint);
+            if(smokeDockStage==58 || smokeDockStage==60) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,namePoint);
+            if(smokeDockStage==59 || smokeDockStage==61) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,namePoint);
+            if(smokeDockStage==62) {
+                if(renamingLayer!=image.selected().layerIdentity) {SDL_Log("Double-clicking a layer title must start renaming");result=11;running=false;}
+            }
+            if(smokeDockStage==66) {
+                if(!ImGui::GetIO().WantTextInput) {SDL_Log("Layer rename field must acquire text focus");result=11;running=false;}
+                SDL_Event text{};text.type=SDL_EVENT_TEXT_INPUT;text.text.windowID=SDL_GetWindowID(window);text.text.text="Bass layer";dispatch(text);
+            }
+            if(smokeDockStage==68 || smokeDockStage==69) {
+                SDL_Event enter{};enter.type=smokeDockStage==68?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;
+                enter.key.windowID=SDL_GetWindowID(window);enter.key.key=SDLK_RETURN;enter.key.scancode=SDL_SCANCODE_RETURN;dispatch(enter);
+            }
+            if(smokeDockStage==72) {
+                auto seed=image.selected().phaseSeed;std::string error;
+                bool valid=image.selected().layerName=="Bass layer" && pointer.history.undo(image) && image.selected().layerName!="Bass layer" && image.selected().phaseSeed==seed &&
+                    pointer.history.redo(image) && image.selected().layerName=="Bass layer" && image.selected().phaseSeed==seed && saveProject("smoke-renamed.ssk",image,error);
+                auto loaded=loadProject("smoke-renamed.ssk");
+                if(!valid || !loaded.image || loaded.image->layer(image.selectedLayer).layerName!="Bass layer") {SDL_Log("Layer renaming must save, undo, and redo without changing phase");result=11;running=false;}
+            }
+            auto volumeRect=layerVolumeControls[size_t(image.selectedLayer)];
+            ImVec2 volumePoint{volumeRect.min.x+16,(volumeRect.min.y+volumeRect.max.y)*.5f};
+            if(smokeDockStage==74) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,volumePoint);
+            if(smokeDockStage==76) sendMouse(SDL_EVENT_MOUSE_MOTION,volumePoint);
+            if(smokeDockStage==78) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,volumePoint);
+            if(smokeDockStage==81) {
+                if(image.selected().layerGain>=.9f || image.layerGain!=1) {SDL_Log("Each layer volume slider must affect only its own layer");result=11;running=false;}
+                smokeBeforeDock=image;smokeNavigationPlaying=audio.playing;
+            }
+            ImVec2 overviewPoint{timeViewControl.min.x+timeViewControl.w()*.6f,(timeViewControl.min.y+timeViewControl.max.y)*.5f};
+            if(smokeDockStage==82) sendMouse(SDL_EVENT_MOUSE_MOTION,overviewPoint);
+            if(smokeDockStage==84) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,overviewPoint);
+            overviewPoint.x=timeViewControl.min.x+timeViewControl.w()*.75f;
+            if(smokeDockStage==86) sendMouse(SDL_EVENT_MOUSE_MOTION,overviewPoint);
+            if(smokeDockStage==88) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,overviewPoint);
+            if(smokeDockStage==91) {
+                // SDL rounds pointer positions to pixels; allow one pixel of sample time.
+                if(std::abs(pointer.time.start-image.seconds()*.75f)>std::max(.0001f,image.seconds()/timeViewControl.w()) || image!=*smokeBeforeDock || audio.playing!=smokeNavigationPlaying) {
+                    SDL_Log("The overview must navigate by whole-sample timestamps without editing or changing playback");result=11;running=false;
+                }
+            }
+            if(smokeDockStage==92) {pointer.time.start=0;audio.seek(std::min(audio.contentDuration(),pointer.time.span())*.2f);}
+            ImVec2 playheadPoint{(playheadControl.min.x+playheadControl.max.x)*.5f,(playheadControl.min.y+playheadControl.max.y)*.5f};
+            if(smokeDockStage==94) sendMouse(SDL_EVENT_MOUSE_MOTION,playheadPoint);
+            if(smokeDockStage==96) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,playheadPoint);
+            playheadPoint.x=rulerControl.min.x+rulerControl.w()*.4f;
+            if(smokeDockStage==98) sendMouse(SDL_EVENT_MOUSE_MOTION,playheadPoint);
+            if(smokeDockStage==100) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,playheadPoint);
+            if(smokeDockStage==103) {
+                float target=std::clamp(pointer.time.timeAt(.4f),0.0f,audio.contentDuration());
+                if(std::abs(audio.position()-target)>(smokeNavigationPlaying?.15f:.02f) || image!=*smokeBeforeDock || audio.playing!=smokeNavigationPlaying) {
+                    SDL_Log("Dragging the playhead arrow must seek without painting or toggling playback");result=11;running=false;
+                }
+                smokeBeforeVisibility=image;smokeVisibilityPcm=audio.samples();smokeVisibilityRequests=audio.requestedCount();
+                smokeHiddenRevision=spectrumView.snapshot().revision;smokeVisibilityDeadline=SDL_GetTicks()+5000;
+            }
+            auto eyeRect=layerVisibilityControls[size_t(image.selectedLayer)];
+            ImVec2 eyePoint{(eyeRect.min.x+eyeRect.max.x)*.5f,(eyeRect.min.y+eyeRect.max.y)*.5f};
+            if(smokeDockStage==106 || smokeDockStage==116 || smokeDockStage==130 || smokeDockStage==136) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,eyePoint);
+            if(smokeDockStage==108 || smokeDockStage==118 || smokeDockStage==132 || smokeDockStage==138) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,eyePoint);
+            if(smokeDockStage==111) {
+                if(image.selected().visible || !image.visible || image.selected().muted || audio.samples()!=smokeVisibilityPcm || audio.requestedCount()!=smokeVisibilityRequests) {
+                    SDL_Log("The eye must hide only its layer without changing mute or playback PCM");result=11;running=false;
+                }
+            }
+            if(smokeDockStage==114) {
+                auto snapshot=spectrumView.snapshot();
+                if(snapshot.revision<=smokeHiddenRevision || snapshot.updating) {
+                    if(SDL_GetTicks()>smokeVisibilityDeadline) {SDL_Log("Hidden-layer spectrogram must finish its display-only update");result=11;running=false;}
+                    --smokeDockStage;
+                }
+            }
+            if(smokeDockStage==121 && (!image.selected().visible || audio.samples()!=smokeVisibilityPcm)) {SDL_Log("Showing strokes must restore visibility without replacing audio");result=11;running=false;}
+            auto spectrumPoint=ImVec2{(spectrogramControl.min.x+spectrogramControl.max.x)*.5f,(spectrogramControl.min.y+spectrogramControl.max.y)*.5f};
+            if(smokeDockStage==124 || smokeDockStage==142) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,spectrumPoint);
+            if(smokeDockStage==126 || smokeDockStage==144) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,spectrumPoint);
+            if(smokeDockStage==129) smokeVisiblePixels=canvasRaster.pixels;
+            if(smokeDockStage==135 && (image.selected().visible || canvasRaster.pixels==smokeVisiblePixels)) {SDL_Log("The eye must immediately remove the layer from the paint canvas");result=11;running=false;}
+            if(smokeDockStage==141 && (!image.selected().visible || canvasRaster.pixels!=smokeVisiblePixels)) {SDL_Log("Showing paint must restore the original raster exactly");result=11;running=false;}
+            if(smokeDockStage==147) {
+                if(!showSpectrogram || image!=*smokeBeforeVisibility || audio.samples()!=smokeVisibilityPcm || audio.requestedCount()!=smokeVisibilityRequests) {
+                    SDL_Log("Visibility and view toggles must preserve paint and playback");result=11;running=false;
+                }
+            }
+            auto toolPoint=[&](int tool) {auto r=toolControls[size_t(tool)];return ImVec2{(r.min.x+r.max.x)*.5f,(r.min.y+r.max.y)*.5f};};
+            if(smokeDockStage==148 || smokeDockStage==156 || smokeDockStage==162) sendMouse(SDL_EVENT_MOUSE_MOTION,toolPoint(smokeDockStage==148?2:smokeDockStage==156?1:0));
+            if(smokeDockStage==150 || smokeDockStage==158 || smokeDockStage==164) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,toolPoint(smokeDockStage==150?2:smokeDockStage==158?1:0));
+            if(smokeDockStage==152 || smokeDockStage==160 || smokeDockStage==166) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,toolPoint(smokeDockStage==152?2:smokeDockStage==160?1:0));
+            if(smokeDockStage==155 && (!eraseTool || selectTool)) {SDL_Log("Erase toolbar button must activate erasing");result=12;running=false;}
+            if(smokeDockStage==161 && (eraseTool || selectTool)) {SDL_Log("Brush toolbar button must activate drawing");result=12;running=false;}
+            if(smokeDockStage==167 && (!selectTool || pointer.paintingEnabled)) {SDL_Log("Select toolbar button must disable painting");result=12;running=false;}
+            ImVec2 selectPoint{canvas.min.x+100,canvas.min.y+100};
+            if(smokeDockStage==168) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,selectPoint);
+            if(smokeDockStage==170) sendMouse(SDL_EVENT_MOUSE_MOTION,{selectPoint.x+60,selectPoint.y+30});
+            if(smokeDockStage==172) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,{selectPoint.x+60,selectPoint.y+30});
+            if(smokeDockStage==175 && image!=*smokeBeforeVisibility) {SDL_Log("Select must leave paint untouched");result=12;running=false;}
+            if(smokeDockStage==176) {captureToolHotkey=1;hotkeyMessage.clear();}
+            auto bindingKey=[&](SDL_Keycode code,SDL_Keymod mod=SDL_KMOD_NONE) {
+                SDL_Event e{};e.type=SDL_EVENT_KEY_DOWN;e.key.key=code;e.key.mod=mod;dispatch(e);
+                e.type=SDL_EVENT_KEY_UP;e.key.mod=SDL_KMOD_NONE;dispatch(e);
+            };
+            if(smokeDockStage==178) bindingKey(SDLK_SPACE);
+            if(smokeDockStage==180 && (captureToolHotkey!=1 || hotkeyMessage.empty())) {SDL_Log("Reserved playback shortcut must be rejected");result=12;running=false;}
+            if(smokeDockStage==182) {hotkeyMessage.clear();bindingKey(SDLK_E);}
+            if(smokeDockStage==184 && (captureToolHotkey!=1 || hotkeyMessage.empty())) {SDL_Log("Duplicate tool shortcuts must be rejected");result=12;running=false;}
+            if(smokeDockStage==186) bindingKey(SDLK_Q,SDL_KMOD_SHIFT);
+            if(smokeDockStage==188) {
+                bindingKey(SDLK_B);
+                if(!selectTool || captureToolHotkey!=-1 || toolHotkeys[1]!=ToolHotkey{SDLK_Q,2}) {SDL_Log("Rebinding must replace the old tool shortcut");result=12;running=false;}
+            }
+            if(smokeDockStage==190) {
+                bindingKey(SDLK_Q,SDL_KMOD_SHIFT);
+                if(selectTool || eraseTool || !pointer.paintingEnabled || image!=*smokeBeforeVisibility) {SDL_Log("Rebound shortcut must activate Brush without editing paint");result=12;running=false;}
+                toolHotkeys=defaultToolHotkeys;
+            }
+            // Move the grip to each outer edge, then float and redock it.
+            if(smokeDockStage>=192) {
+                int move=(smokeDockStage-192)/14,step=(smokeDockStage-192)%14;
+                constexpr std::array edges={2,1,3,0,-1,0};
+                if(move<int(edges.size())) {
+                    auto* viewport=ImGui::GetMainViewport();auto* tools=ImGui::FindWindowByName("Tools");
+                    ImVec2 grip{tools->Pos.x+(toolToolbar.isHorizontal()?4:16),tools->Pos.y+(toolToolbar.isHorizontal()?16:4)};
+                    int edge=edges[size_t(move)];
+                    ImVec2 target{viewport->WorkPos.x+viewport->WorkSize.x*.45f,viewport->WorkPos.y+viewport->WorkSize.y*.45f};
+                    if(edge==0) target.x=viewport->WorkPos.x+8;
+                    if(edge==1) target.x=viewport->WorkPos.x+viewport->WorkSize.x-8;
+                    if(edge==2) target.y=viewport->WorkPos.y+8;
+                    if(edge==3) target.y=viewport->WorkPos.y+viewport->WorkSize.y-8;
+                    if(step==0) sendMouse(SDL_EVENT_MOUSE_MOTION,grip);
+                    if(step==2) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,grip);
+                    if(step==4 || step==5) sendMouse(SDL_EVENT_MOUSE_MOTION,target);
+                    if(step==7) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,target);
+                    if(step==11) {
+                        bool horizontal=edge>=2;
+                        bool valid=toolToolbar.edge==edge && !tools->DockNode && (tools->Flags&ImGuiWindowFlags_NoResize) && (tools->Flags&ImGuiWindowFlags_NoTitleBar);
+                        if(edge>=0) {
+                            ImVec2 expectedPos=viewport->WorkPos,expectedSize=viewport->WorkSize;
+                            if(edge==0 || edge==1) expectedSize.x=34;else expectedSize.y=34;
+                            if(edge==1) expectedPos.x+=viewport->WorkSize.x-34;
+                            if(edge==3) expectedPos.y+=viewport->WorkSize.y-34;
+                            valid=valid && std::abs(tools->Pos.x-expectedPos.x)<1 && std::abs(tools->Pos.y-expectedPos.y)<1 &&
+                                std::abs(tools->Size.x-expectedSize.x)<1 && std::abs(tools->Size.y-expectedSize.y)<1;
+                            auto brush=toolControls[1],erase=toolControls[2],select=toolControls[0];
+                            valid=valid && brush.w()==32 && brush.h()==32 &&
+                                (horizontal?(brush.min.y==tools->Pos.y+1 && erase.min.x==brush.max.x+1 && select.min.x==erase.max.x+1):
+                                    (brush.min.x==tools->Pos.x+1 && erase.min.y==brush.max.y+1 && select.min.y==erase.max.y+1));
+                            auto* canvasWindow=ImGui::FindWindowByName("Canvas");
+                            auto* root=canvasWindow && canvasWindow->DockNode?ImGui::DockNodeGetRootNode(canvasWindow->DockNode):nullptr;
+                            valid=valid && root && (edge==0?root->Pos.x>=tools->Pos.x+34:edge==1?root->Pos.x+root->Size.x<=tools->Pos.x:
+                                edge==2?root->Pos.y>=tools->Pos.y+34:root->Pos.y+root->Size.y<=tools->Pos.y);
+                        } else valid=valid && (tools->Size.x==34 || tools->Size.y==34);
+                        if(!valid || image!=*smokeBeforeVisibility) {SDL_Log("Toolbar edge %d must stay fixed, span the full outer edge and preserve button order, spacing and document data",edge);result=12;running=false;}
+                        if(edge==2 || edge==3 || edge==-1) if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {
+                            SDL_SaveBMP(shot,edge==2?"smoke-toolbar-top.bmp":edge==3?"smoke-toolbar-bottom.bmp":"smoke-toolbar-floating.bmp");SDL_DestroySurface(shot);
+                        }
+                        if(move==int(edges.size())-1) smokeDockVerified=true;
+                    }
+                }
+            }
+            ++smokeDockStage;
+        }
         ImGui::NewFrame();
         const auto* vp=ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(vp->WorkPos);ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("Spectral Sketchbook",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_MenuBar);
-        ImGui::BeginDisabled(importJob.valid() || pendingAction!=DocumentAction::None || picker.busy());
-        if(ImGui::BeginMenuBar()) {
+        pointer.view.setLinear(image.selected().spectralMode);
+        // Give the toolbar its own outer padding, with smaller controls inset
+        // vertically so slider thumbs cannot touch the bar boundaries.
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{9,8});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{16,8});
+        if(ImGui::BeginMainMenuBar()) {
+            auto toolbarStart=ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos({toolbarStart.x+4,toolbarStart.y+4});
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{9,4});
+            // BeginMainMenuBar used the outer padding for its text baseline.
+            // Align labels with the smaller, inset slider row instead.
+            ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset=ImGui::GetStyle().FramePadding.y;
+            ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
             if(ImGui::BeginMenu("File")) {
                 if(ImGui::MenuItem("New","Ctrl+N",false,!encoder)) requestAction(DocumentAction::New);
                 if(ImGui::MenuItem("Save","Ctrl+S")) saveDocument(false);
                 if(ImGui::MenuItem("Save As...","Ctrl+Shift+S")) saveDocument(true);
                 if(ImGui::MenuItem("Open...","Ctrl+O",false,!encoder)) requestAction(DocumentAction::Open);
+                ImGui::Separator();
+                bool transferReady=!audio.rendering && !pointer.stroke && !encoder && !picker.busy() && !importJob.valid();
+                if(ImGui::BeginMenu("Export",transferReady)) {
+                    if(ImGui::MenuItem("WAV...")) picker.show(window,FileAction::ExportWav);
+                    if(ImGui::MenuItem("MP3 (320 kbps)...")) picker.show(window,FileAction::ExportMp3);
+                    ImGui::EndMenu();
+                }
+                if(ImGui::MenuItem("Import...",nullptr,false,transferReady)) picker.show(window,FileAction::Import);
+                ImGui::Separator();
+                if(ImGui::BeginMenu("Settings")) {
+                    int steps=pointer.history.limit();bool changed=false;
+                    ImGui::TextUnformatted("Undo steps");ImGui::SetNextItemWidth(190);
+                    changed|=ImGui::SliderInt("##undo-slider",&steps,EditHistory::minimumLimit,EditHistory::maximumLimit,"%d",ImGuiSliderFlags_AlwaysClamp);
+                    ImGui::SameLine();ImGui::SetNextItemWidth(90);
+                    changed|=ImGui::InputInt("##undo-input",&steps,0,0);
+                    if(changed) pointer.history.setLimit(steps);
+                    ImGui::TextDisabled("16-512 steps; default 128");
+                    ImGui::TextDisabled("Large projects may reach the 512 MB history cap first.");
+                    if(ImGui::MenuItem("Reset Undo limit to default")) pointer.history.setLimit(EditHistory::defaultLimit);
+                    ImGui::Separator();
+                    if(ImGui::BeginMenu("Hotkeys")) {
+                        for(int i=0;i<3;++i) {
+                            auto label=bindingText(toolHotkeys[size_t(i)]);
+                            if(ImGui::MenuItem(toolNames[size_t(i)],label.c_str())) {captureToolHotkey=i;hotkeyMessage.clear();}
+                        }
+                        ImGui::Separator();
+                        if(ImGui::MenuItem("Reset tool hotkeys")) toolHotkeys=defaultToolHotkeys;
+                        ImGui::EndMenu();
+                    }
+                    ImGui::EndMenu();
+                }
                 ImGui::Separator();if(ImGui::MenuItem("Exit")) requestAction(DocumentAction::Exit);
                 ImGui::EndMenu();
             }
-            std::string name=projectFile.empty()?"Untitled":fileText(projectFile.filename());
-            bool modified=dirty();ImGui::TextDisabled("  %s%s",name.c_str(),modified?" *":"");
-            auto title=name+(modified?" *":"")+" - Spectral Sketchbook";
-            if(title!=titleCache) {SDL_SetWindowTitle(window,title.c_str());titleCache=std::move(title);}
-            ImGui::EndMenuBar();
+            if(ImGui::BeginMenu("Edit")) {
+                if(ImGui::MenuItem("Clear")) {
+                    pointer.finish(audio,image);pointer.history.begin(image);image.selected().clear();
+                    if(pointer.history.commit(image)) audio.requestRender(image);
+                }
+                ImGui::EndMenu();
+            }
+            bool viewOpen=ImGui::BeginMenu("View");
+            viewMenuControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+            if(viewOpen) {
+                if(ImGui::MenuItem("Reset View")) {
+                    pointer.finish(audio,image);pointer.view.setDefaultZoom();pointer.time.zoomAtPlayhead(TimeViewport::initialZoom,audio.position());
+                }
+                resetViewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(ImGui::MenuItem("Full range")) {pointer.finish(audio,image);pointer.view.reset();}
+                centerControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                ImGui::Separator();
+                ImGui::MenuItem("Tools panel",nullptr,&showToolsPanel);
+                ImGui::MenuItem("Waveform panel",nullptr,&showWaveformPanel);
+                ImGui::MenuItem("Brush panel",nullptr,&showBrushPanel);
+                ImGui::MenuItem("Layers panel",nullptr,&showLayersPanel);
+                if(ImGui::MenuItem("Reset panel layout")) {resetDockLayout=true;toolToolbar.edge=0;showToolsPanel=showBrushPanel=showLayersPanel=showWaveformPanel=true;}
+                ImGui::EndMenu();
+            }
+            ImGui::Separator();
+            ImGui::TextUnformatted("Scale");ImGui::SameLine();
+            float canvasZoom=pointer.view.zoom;ImGui::SetNextItemWidth(170);
+            if(ImGui::SliderFloat("##canvas-scale",&canvasZoom,PitchViewport::minZoom,pointer.view.maximumZoom(),"%.2fx",ImGuiSliderFlags_Logarithmic)) {
+                pointer.finish(audio,image);pointer.setCanvasZoom(canvasZoom,audio.position());
+            }
+            canvasZoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Scale time and pitch together. Ctrl+Space+drag on the canvas: right zooms in, left zooms out.");
+            ImGui::SameLine();ImGui::TextUnformatted("Zoom");ImGui::SameLine();
+            float zoom=pointer.time.zoom;ImGui::SetNextItemWidth(170);
+            if(ImGui::SliderFloat("##horizontal-zoom",&zoom,TimeViewport::minZoom,TimeViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
+                pointer.finish(audio,image);pointer.time.zoomAtPlayhead(zoom,audio.position());
+            }
+            zoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: compress timing. Right: spread timing. Zoom stays anchored to the playhead.");
+            ImGui::EndDisabled();ImGui::PopStyleVar();ImGui::EndMainMenuBar();
         }
-        ImGui::TextColored({0.38f,0.89f,0.79f,1},"S P E C T R A L   S K E T C H B O O K");
-        ImGui::SameLine();ImGui::TextDisabled("    %.2f s content  /  %.0f kHz  /  MP3 320 kbps",audio.contentDuration(),Spectrogram::sampleRate/1000.0);
+        ImGui::PopStyleVar(2);
+        if(captureToolHotkey>=0 && !ImGui::IsPopupOpen("Tool hotkey")) ImGui::OpenPopup("Tool hotkey");
+        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Appearing,{.5f,.5f});
+        if(ImGui::BeginPopupModal("Tool hotkey",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+            if(captureToolHotkey<0) ImGui::CloseCurrentPopup();
+            else {
+                ImGui::Text("New shortcut for %s",toolNames[size_t(captureToolHotkey)]);
+                ImGui::TextUnformatted("Press a key, optionally with Ctrl, Shift or Alt.");
+                ImGui::TextDisabled("Escape cancels. Navigation and file shortcuts are reserved.");
+                if(!hotkeyMessage.empty()) ImGui::TextUnformatted(hotkeyMessage.c_str());
+                if(ImGui::Button("Cancel")) {captureToolHotkey=-1;ImGui::CloseCurrentPopup();}
+            }
+            ImGui::EndPopup();
+        }
+        std::string documentName=projectFile.empty()?"Untitled":fileText(projectFile.filename());
+        bool documentModified=dirty();
+        auto title=documentName+(documentModified?" *":"")+" - Spectral Sketchbook";
+        if(title!=titleCache) {SDL_SetWindowTitle(window,title.c_str());titleCache=std::move(title);}
+        const ImGuiID dockspace=ImGui::GetID("SketchbookDockSpace");
+        ToolToolbar::migrateLegacyDock();
+        auto panelViewport=toolToolbar.draw(*vp,showToolsPanel,!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy(),[&](bool horizontal) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{0,0});
+            constexpr std::array order={1,2,0};
+            for(int position=0;position<3;++position) {
+                int i=order[size_t(position)];ImGui::PushID(i);
+                ImGui::SetCursorPos(horizontal?ImVec2{9.0f+position*33,1}:ImVec2{1,9.0f+position*33});
+                bool selected=selectTool?i==0:eraseTool?i==2:i==1;
+                if(selected) ImGui::PushStyleColor(ImGuiCol_Button,IM_COL32(36,104,125,255));
+                if(ImGui::ImageButton("##tool",(ImTextureID)(intptr_t)layerIcons.tool(i),{32,32})) chooseTool(i);
+                toolControls[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(selected) ImGui::PopStyleColor();
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%s)%s",toolNames[size_t(i)],bindingText(toolHotkeys[size_t(i)]).c_str(),i==0?" - selection coming later":"");
+                ImGui::PopID();
+            }
+            ImGui::PopStyleVar();
+        });
+        if(resetDockLayout) {
+            resetDockLayout=false;
+            ImGui::DockBuilderRemoveNode(dockspace);
+            ImGui::DockBuilderAddNode(dockspace,ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodeSize(dockspace,panelViewport.WorkSize);
+            ImGuiID centerDock=dockspace,rightDock=0,brushDock=0,layersDock=0,waveformDock=0,lowerDock=0;
+            ImGui::DockBuilderSplitNode(centerDock,ImGuiDir_Right,std::min(.45f,280.0f/ImGui::DockBuilderGetNode(centerDock)->Size.x),&rightDock,&centerDock);
+            ImGui::DockBuilderSplitNode(rightDock,ImGuiDir_Up,.39f,&waveformDock,&lowerDock);
+            ImGui::DockBuilderSplitNode(lowerDock,ImGuiDir_Up,.46f,&brushDock,&layersDock);
+            ImGui::DockBuilderDockWindow("Canvas",centerDock);
+            ImGui::DockBuilderDockWindow("Brush",brushDock);
+            ImGui::DockBuilderDockWindow("Waveform",waveformDock);
+            ImGui::DockBuilderDockWindow("Layers",layersDock);
+            ImGui::DockBuilderGetNode(centerDock)->LocalFlags|=ImGuiDockNodeFlags_NoTabBar|ImGuiDockNodeFlags_NoDockingOverMe;
+            ImGui::DockBuilderFinish(dockspace);
+        }
+        if(showWaveformPanel && !ImGui::FindWindowByName("Waveform") && !ImGui::FindWindowSettingsByID(ImHashStr("Waveform"))) {
+            auto* settings=ImGui::FindWindowSettingsByID(ImHashStr("Brush"));
+            ImGuiID target=settings && settings->DockId?settings->DockId:dockspace;
+            if(ImGui::DockBuilderGetNode(target)) {
+                ImGuiID waveformDock=0,remainder=0;
+                ImGui::DockBuilderSplitNode(target,target==dockspace?ImGuiDir_Right:ImGuiDir_Up,target==dockspace?.25f:.60f,&waveformDock,&remainder);
+                ImGui::DockBuilderDockWindow("Waveform",waveformDock);ImGui::DockBuilderFinish(dockspace);
+            }
+        }
+        panelDocking.beginFrame(dockspace,!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None && !picker.busy());
+        ImGui::DockSpaceOverViewport(dockspace,&panelViewport);
+        if(showBrushPanel) {
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,4});ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,2});
+            ImGui::SetNextWindowSizeConstraints({180,160},{FLT_MAX,FLT_MAX});
+            if(ImGui::Begin("Brush",&showBrushPanel)) {
+                ImGui::Dummy({0,6});
+                ImGui::BeginChild("##brush-contents",{0,0});
+                ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+                auto& brush=activeBrush();
+                // Compact shape swatch; the canvas predictor below also includes grid/compositing.
+                ImVec2 preview=ImGui::GetCursorScreenPos();
+                ImGui::InvisibleButton("Brush preview",{72,72});
+                brushPreviewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+Alt+drag: size / Alt+drag: hardness\nWheel: pitch / Shift+wheel: time\n%s",audio.rendering?"Rendering sound...":"Audio ready");
+                auto* previewDraw=ImGui::GetWindowDrawList();
+                previewDraw->AddRectFilled(preview,{preview.x+72,preview.y+72},IM_COL32(14,21,33,255),5);
+                previewDraw->AddRect({preview.x+.5f,preview.y+.5f},{preview.x+71.5f,preview.y+71.5f},IM_COL32(94,128,150,180),5);
+                ImVec2 center{preview.x+36,preview.y+36};
+                float previewRadius=std::min(23.0f,brush.radius);
+                float previewPressure=brush.opacity(pointer.down && !pointer.gesture.active()?pointer.pressure:1.0f);
+                for(int py=-23;py<=23;++py) for(int px=-23;px<=23;++px) {
+                    float d=std::sqrt(float(px*px+py*py))/previewRadius;
+                    if(d>1) continue;
+                    float f=brushFalloff(d,brush.softness);
+                    previewDraw->AddRectFilled({center.x+px,center.y+py},{center.x+px+1,center.y+py+1},color(f*previewPressure,drawBrush.wave));
+                }
+                ImGui::SameLine();ImGui::PushFont(smallAxisFont);
+                ImGui::TextDisabled("BRUSH PREVIEW\nSize: %.0f px\nHardness: %.0f%%\nPressure: %.0f%%\nInput: %s",brush.radius*2,brush.hardness()*100,pointer.pressure*100,pointer.pen?"Pen":"Mouse");
+                ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(std::min(140.0f,ImGui::GetContentRegionAvail().x-65));float diameter=brush.radius*2;
+                if(ImGui::SliderFloat("Size",&diameter,1,1024,"%.0f px")) brush.radius=diameter*.5f;
+                radiusControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                ImGui::SetNextItemWidth(std::min(140.0f,ImGui::GetContentRegionAvail().x-65));float hardness=brush.hardness();
+                if(ImGui::SliderFloat("Hardness",&hardness,0,1,"%.2f")) brush.setHardness(hardness);
+                float opacityRowWidth=ImGui::GetContentRegionAvail().x;
+                if(ImGui::Checkbox("Erase",&eraseTool)) chooseTool(eraseTool?2:1);
+                if(opacityRowWidth>=260) ImGui::SameLine();
+                auto& opacityBrush=activeBrush();
+                if(ImGui::Checkbox(opacityRowWidth>=260?"Pressure controls Opacity":"Pressure Opacity",&opacityBrush.pressureOpacity)) pointer.finish(audio,image);
+                pressureControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Pen pressure controls opacity and volume. Mouse pressure is 100%%.");
+                ImGui::EndDisabled();
+                ImGui::EndChild();
+            }
+            ImGui::End();ImGui::PopStyleVar(2);
+        }
+        if(showWaveformPanel) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,2});ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,4});
+            ImGui::SetNextWindowSizeConstraints({180,180},{FLT_MAX,FLT_MAX});
+            if(ImGui::Begin("Waveform",&showWaveformPanel)) {
+                ImGui::Dummy({0,6});
+                ImGui::BeginChild("##waveform-contents",{0,0});
+                ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+                ImGui::BeginDisabled(image.selected().spectralMode);
+                if(drawWavePicker(drawBrush.wave,colorPickerControl,waveformControl)) pointer.finish(audio,image);
+                ImGui::EndDisabled();
+                if(image.selected().spectralMode) {
+                    auto* soundDraw=ImGui::GetWindowDrawList();
+                    soundDraw->AddRectFilled({waveformControl.min.x,colorPickerControl.min.y},{waveformControl.max.x,colorPickerControl.max.y},IM_COL32(14,19,27,165),3);
+                    soundDraw->AddRectFilled(waveformControl.min,waveformControl.max,IM_COL32(14,19,27,165),3);
+                }
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{ImGui::GetStyle().FramePadding.x,3});
+                bool randomPhase=image.selected().phaseSeed!=0;
+                if(ImGui::Checkbox(ImGui::GetContentRegionAvail().x>=180?"Randomize Phase":"Random Phase",&randomPhase)) {
+                    pointer.finish(audio,image);
+                    image.selected().phaseSeed=randomPhase?newPhaseSeed():0;
+                    audio.requestRender(image);
+                }
+                phaseControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                drawBrush.randomPhase=image.selected().phaseSeed!=0;
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stable random phase for each pitch in the selected layer. Applies to its existing and future paint. Other layers keep their phases; waveform colors stay unchanged.");
+                ImGui::PopStyleVar();
+                ImGui::EndDisabled();
+                ImGui::EndChild();
+            }
+            ImGui::End();ImGui::PopStyleVar(2);
+        }
+        if(showLayersPanel) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,2});ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,4});
+            ImGui::SetNextWindowSizeConstraints({180,180},{FLT_MAX,FLT_MAX});
+            if(ImGui::Begin("Layers",&showLayersPanel)) {
+                ImGui::Dummy({0,6});
+                ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+                bool revealSelected=revealedLayer!=image.selected().layerIdentity;revealedLayer=image.selected().layerIdentity;
+                float listHeight=std::max(50.0f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeight()-ImGui::GetStyle().ItemSpacing.y);
+                if(ImGui::BeginChild("##paint-layers",{-1,listHeight})) {
+                    for(int i=0;i<image.layerCount();++i) {
+                        auto& layer=image.layer(i);ImGui::PushID(int(layer.layerIdentity));
+                        ImVec2 cardOrigin=ImGui::GetCursorScreenPos();float cardWidth=ImGui::GetContentRegionAvail().x;
+                        Rect card{cardOrigin,{cardOrigin.x+cardWidth,cardOrigin.y+72}};
+                        layerCardControls[size_t(i)]=card;
+                        auto* cardDraw=ImGui::GetWindowDrawList();
+                        cardDraw->AddRectFilled(card.min,card.max,image.selectedLayer==i?IM_COL32(20,35,45,255):IM_COL32(14,21,33,255),5);
+                        cardDraw->AddRect(card.min,card.max,image.selectedLayer==i?IM_COL32(97,226,201,150):IM_COL32(94,128,150,110),5);
+                        cardDraw->AddLine({card.min.x+36,card.min.y+8},{card.min.x+36,card.max.y-8},IM_COL32(94,128,150,130));
+                        ImGui::SetCursorScreenPos({card.min.x+3,card.min.y+3});
+                        if(layerIconButton("##visibility",layerIcons.eye(layer.visible),layer.visible)) {
+                            pointer.finish(audio,image);pointer.history.begin(image);layer.visible=!layer.visible;
+                            if(pointer.history.commit(image)) ++visibilityRevision;
+                        }
+                        layerVisibilityControls[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                        if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s strokes: %s",layer.visible?"Hide":"Show",layer.layerName.c_str());
+                        ImGui::SetCursorScreenPos({card.min.x+3,card.min.y+37});
+                        if(layerIconButton("##mute",layerIcons.speaker(!layer.muted),!layer.muted)) {
+                            pointer.finish(audio,image);pointer.history.begin(image);layer.muted=!layer.muted;
+                            if(pointer.history.commit(image)) audio.requestRender(image);
+                        }
+                        layerMuteControls[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                        if(i==image.selectedLayer) layerMuteControl=layerMuteControls[size_t(i)];
+                        if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s: %s",layer.muted?"Unmute":"Mute",layer.layerName.c_str());
+                        ImVec2 titlePos{card.min.x+48,card.min.y+9};float titleWidth=std::max(30.0f,card.max.x-10-titlePos.x);
+                        ImGui::SetCursorScreenPos(titlePos);
+                        if(renamingLayer==layer.layerIdentity) {
+                            if(focusLayerName) {ImGui::SetKeyboardFocusHere();focusLayerName=false;}
+                            ImGui::SetNextItemWidth(titleWidth);
+                            bool confirmed=ImGui::InputText("##layer-name",layerNameDraft.data(),layerNameDraft.size(),ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+                            bool cancelled=ImGui::IsKeyPressed(ImGuiKey_Escape),finished=confirmed || ImGui::IsItemDeactivated();
+                            if(cancelled || finished) {
+                                if(!cancelled) {
+                                    std::string name=layerNameDraft.data();auto first=name.find_first_not_of(" \t\r\n");
+                                    if(first!=std::string::npos) {
+                                        name=name.substr(first,name.find_last_not_of(" \t\r\n")-first+1);
+                                        if(name!=layer.layerName) {
+                                            pointer.finish(audio,image);pointer.history.begin(image);layer.layerName=std::move(name);pointer.history.commit(image);
+                                        }
+                                    }
+                                }
+                                renamingLayer=0;
+                            }
+                        } else {
+                            ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{0,.5f});
+                            if(ImGui::Selectable(layer.layerName.c_str(),image.selectedLayer==i,ImGuiSelectableFlags_AllowDoubleClick,{titleWidth,ImGui::GetFrameHeight()})) {
+                                pointer.finish(audio,image);image.selectedLayer=i;pointer.view.setLinear(layer.spectralMode);
+                                if(ImGui::IsMouseDoubleClicked(0)) {
+                                    renamingLayer=layer.layerIdentity;focusLayerName=true;
+                                    std::snprintf(layerNameDraft.data(),layerNameDraft.size(),"%s",layer.layerName.c_str());
+                                }
+                            }
+                            ImGui::PopStyleVar();
+                            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Double-click the layer name to rename. Enter or click away to save; Escape cancels.");
+                        }
+                        layerTitleControls[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                        ImGui::SetCursorScreenPos({titlePos.x,card.min.y+39});ImGui::TextUnformatted("-");ImGui::SameLine(0,6);
+                        ImGui::SetNextItemWidth(std::max(30.0f,card.max.x-28-ImGui::GetCursorScreenPos().x));
+                        float volume=layer.layerGain*100;
+                        bool changed=ImGui::SliderFloat("##volume",&volume,0,200,"%.0f%%");
+                        layerVolumeControls[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                        if(ImGui::IsItemActivated()) {pointer.finish(audio,image);pointer.history.begin(image);}
+                        if(changed) {layer.layerGain=volume*.01f;audio.requestRender(image);}
+                        if(ImGui::IsItemDeactivatedAfterEdit()) pointer.history.commit(image);
+                        ImGui::SameLine(0,6);ImGui::TextUnformatted("+");
+                        ImGui::SetCursorScreenPos(card.min);
+                        ImGui::Dummy({cardWidth,72+(i+1<image.layerCount()?4.0f:0.0f)});
+                        if(revealSelected && i==image.selectedLayer) ImGui::SetScrollHereY(.5f);
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::BeginDisabled(image.layerCount()>=Spectrogram::maxLayers);
+                if(ImGui::Button("+##layer")) {
+                    pointer.finish(audio,image);pointer.history.begin(image);
+                    Spectrogram layer;int suffix=2;
+                    for(;;++suffix) {
+                        layer.layerName="Layer "+std::to_string(suffix);bool exists=false;
+                        for(int i=0;i<image.layerCount();++i) exists|=image.layer(i).layerName==layer.layerName;
+                        if(!exists) break;
+                    }
+                    layer.setSpectralMode(image.selected().spectralMode);layer.lengthSamples=image.mixedLength();
+                    if(drawBrush.randomPhase) layer.phaseSeed=newPhaseSeed();
+                    image.layers.push_back(std::move(layer));image.selectedLayer=int(image.layers.size());
+                    if(pointer.history.commit(image)) audio.requestRender(image);
+                }
+                layerAddControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                ImGui::EndDisabled();if(ImGui::IsItemHovered()) ImGui::SetTooltip("Add an independent paint layer; playback and exports mix all unmuted layers.");
+                ImGui::SameLine();ImGui::BeginDisabled(image.layerCount()==1);
+                if(ImGui::Button("-##layer")) {
+                    pointer.finish(audio,image);pointer.history.begin(image);
+                    if(image.selectedLayer==0) {
+                        auto next=std::move(image.layers.front());image.layers.erase(image.layers.begin());
+                        next.layers=std::move(image.layers);image=std::move(next);
+                    } else image.layers.erase(image.layers.begin()+image.selectedLayer-1);
+                    image.selectedLayer=0;pointer.view.setLinear(image.selected().spectralMode);
+                    if(pointer.history.commit(image)) audio.requestRender(image);
+                }
+                layerRemoveControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                ImGui::EndDisabled();if(ImGui::IsItemHovered()) ImGui::SetTooltip("Delete the selected layer (Undo restores it).");
+                ImGui::EndDisabled();
+            }
+            ImGui::End();ImGui::PopStyleVar(2);
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{10,5});
+        ImGui::Begin("Canvas",nullptr,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoScrollbar);
+        ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
+        ImGui::TextColored({0.38f,0.89f,0.79f,1},"SPECTRAL SKETCHBOOK");
+        ImGui::SameLine();ImGui::TextDisabled("- %s%s - %.2f s / %.0f kHz / MP3 320 kbps",documentName.c_str(),documentModified?" *":"",audio.contentDuration(),Spectrogram::sampleRate/1000.0);
         if(draggingFile) ImGui::GetForegroundDrawList()->AddText({vp->WorkPos.x+20,vp->WorkPos.y+175},ink,"Drop MP3 / WAV to import, or .ssk to open");
         ImGui::Separator();
-        bool headerTable=ImGui::BeginTable("Brush and timbre",2,ImGuiTableFlags_SizingStretchProp);
-        if(headerTable) {
-            ImGui::TableSetupColumn("Brush",ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Timbre",ImGuiTableColumnFlags_WidthFixed,290);
-            ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-        }
-        if(ImGui::Checkbox("Erase [E]",&eraseTool)) pointer.finish(audio,image);
-        ImGui::SameLine();auto& brush=activeBrush();
-        ImGui::SetNextItemWidth(vp->WorkSize.x<1100?125.0f:175.0f);float diameter=brush.radius*2;
-        if(ImGui::SliderFloat(eraseTool?"Eraser size":"Brush size",&diameter,1,1024,"%.0f px")) brush.radius=diameter*.5f;
-        radiusControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();ImGui::SetNextItemWidth(vp->WorkSize.x<1100?115.0f:155.0f);float hardness=brush.hardness();
-        if(ImGui::SliderFloat("Hardness",&hardness,0,1,"%.2f")) brush.setHardness(hardness);
-        ImGui::SameLine();if(ImGui::Button("Clear")) {
-            pointer.finish(audio,image);pointer.history.begin(image);image.clear();
-            if(pointer.history.commit(image)) audio.requestRender(image);
-        }
-        ImGui::BeginDisabled(audio.rendering || pointer.stroke || encoder || picker.busy() || importJob.valid());
-        if(ImGui::Button("Export WAV")) picker.show(window,FileAction::ExportWav);
-        ImGui::SameLine();if(ImGui::Button("MP3 320k")) picker.show(window,FileAction::ExportMp3);
-        ImGui::SameLine();if(ImGui::Button("Import")) picker.show(window,FileAction::Import);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if(ImGui::Button("Reset canvas zoom")) {
-            pointer.finish(audio,image);pointer.setCanvasZoom(1,audio.position());pointer.time.zoomAtPlayhead(1,audio.position());
-        }
-        canvasResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();if(ImGui::Button("Full range")) {pointer.finish(audio,image);pointer.view.reset();}
-        centerControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();if(ImGui::Button("Default scale")) {
-            pointer.finish(audio,image);
-            pointer.view.setZoom(PitchViewport::initialZoom);
-            pointer.time.zoomAtPlayhead(TimeViewport::initialZoom,audio.position());
-        }
-        defaultScaleControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::Checkbox("Pressure controls opacity (volume)",&brush.pressureOpacity)) pointer.finish(audio,image);
-        pressureControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s / %.0f%%",pointer.pen?"Pen":"Mouse",pointer.pressure*100);
-        // Compact shape swatch; the canvas predictor below also includes grid/compositing.
-        ImVec2 preview=ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("Brush preview",{62,52});
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+Alt+drag: size / Alt+drag: hardness\nWheel: pitch / Shift+wheel: time\n%s",audio.rendering?"Rendering sound...":"Audio ready");
-        auto* previewDraw=ImGui::GetWindowDrawList();
-        previewDraw->AddRectFilled(preview,{preview.x+62,preview.y+52},IM_COL32(14,21,33,255),5);
-        ImVec2 center{preview.x+31,preview.y+26};
-        float previewRadius=std::min(23.0f,brush.radius);
-        float previewPressure=brush.opacity(pointer.down && !pointer.gesture.active()?pointer.pressure:1.0f);
-        for(int py=-23;py<=23;++py) for(int px=-23;px<=23;++px) {
-            float d=std::sqrt(float(px*px+py*py))/previewRadius;
-            if(d>1) continue;
-            float f=brushFalloff(d,brush.softness);
-            previewDraw->AddRectFilled({center.x+px,center.y+py},{center.x+px+1,center.y+py+1},color(f*previewPressure,drawBrush.wave));
-        }
-        ImGui::SameLine();ImGui::TextDisabled("BRUSH PREVIEW\n%.0f px size / %.0f%% hardness%s",brush.radius*2,brush.hardness()*100,brush.erase?" / erasing":"");
-        ImGui::SameLine();ImGui::TextDisabled("B Draw / E Erase\nCtrl+Z Undo / Ctrl+Y Redo");
-        ImGui::SameLine();ImGui::TextDisabled("Shift: note lock\nSpace: pan/play\nCtrl+Space: zoom");
-        if(headerTable) {
-            ImGui::TableSetColumnIndex(1);
-            if(drawWavePicker(drawBrush.wave,colorPickerControl,waveformControl)) pointer.finish(audio,image);
-            ImGui::EndTable();
-        }
-        float canvasZoom=pointer.view.zoom;ImGui::SetNextItemWidth(190);
-        if(ImGui::SliderFloat("Canvas zoom",&canvasZoom,PitchViewport::minZoom,PitchViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
-            pointer.finish(audio,image);pointer.setCanvasZoom(canvasZoom,audio.position());
-        }
-        canvasZoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Scale time and pitch together. Ctrl+Space+drag on the canvas: right zooms in, left zooms out.");
-        ImGui::SameLine();float zoom=pointer.time.zoom;ImGui::SetNextItemWidth(190);
-        if(ImGui::SliderFloat("Horizontal zoom",&zoom,TimeViewport::minZoom,TimeViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
-            pointer.finish(audio,image);pointer.time.zoomAtPlayhead(zoom,audio.position());
-        }
-        zoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: compress timing. Right: spread timing. Zoom stays anchored to the playhead.");
-        ImGui::SameLine();if(ImGui::Button("1x")) {pointer.finish(audio,image);pointer.time.zoomAtPlayhead(1,audio.position());}
-        zoomResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SetNextItemWidth(105);
-        bool meterOpen=ImGui::BeginCombo("Meter",MusicalGrid::meters[musicalGrid.meter].label);
+        auto& brush=activeBrush();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,3});ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,5});
+        ImVec2 controlsOrigin=ImGui::GetCursorScreenPos();float controlsWidth=ImGui::GetContentRegionAvail().x;
+        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Meter");ImGui::SameLine();ImGui::SetNextItemWidth(62);
+        bool meterOpen=ImGui::BeginCombo("##meter",MusicalGrid::meters[musicalGrid.meter].label);
         meterControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(meterOpen) {
             for(int i=0;i<int(MusicalGrid::meters.size());++i) {
@@ -1209,11 +1971,11 @@ int run(bool smoke,bool performance=false) {
             }
             ImGui::EndCombo();
         }
-        ImGui::SameLine();ImGui::SetNextItemWidth(220);
-        if(ImGui::SliderFloat("Tempo",&musicalGrid.tempo,MusicalGrid::minTempo,MusicalGrid::maxTempo,"%.1f BPM",ImGuiSliderFlags_AlwaysClamp)) tempoDraft=musicalGrid.tempo;
+        ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Tempo");ImGui::SameLine();ImGui::SetNextItemWidth(80);
+        if(ImGui::SliderFloat("##tempo",&musicalGrid.tempo,MusicalGrid::minTempo,MusicalGrid::maxTempo,"%.1f",ImGuiSliderFlags_AlwaysClamp)) tempoDraft=musicalGrid.tempo;
         tempoControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();ImGui::SetNextItemWidth(90);
-        bool tempoSubmitted=ImGui::InputFloat("BPM",&tempoDraft,0,0,"%.1f",ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+        ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("BPM");ImGui::SameLine();ImGui::SetNextItemWidth(55);
+        bool tempoSubmitted=ImGui::InputFloat("##bpm",&tempoDraft,0,0,"%.1f",ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
         if(tempoSubmitted || ImGui::IsItemDeactivatedAfterEdit()) {
             if(std::isfinite(tempoDraft)) musicalGrid.tempo=std::clamp(tempoDraft,MusicalGrid::minTempo,MusicalGrid::maxTempo);
             tempoDraft=musicalGrid.tempo;
@@ -1221,23 +1983,92 @@ int run(bool smoke,bool performance=false) {
         if(!ImGui::IsItemActive()) tempoDraft=musicalGrid.tempo;
         tempoInputControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Quarter-note beats per minute (20-300). Changes the grid spacing.");
+        ImGui::SameLine();ImGui::BeginDisabled(!audio.available());
+        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Volume");ImGui::SameLine();ImGui::SetNextItemWidth(80);
+        float gain=audio.gain;
+        if(ImGui::SliderFloat("##master-volume",&gain,0,1,"%.2f")) audio.gain=gain;
+        volumeControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Loop");ImGui::SameLine();
+        bool loop=audio.loop;if(ImGui::Checkbox("##loop",&loop)) audio.loop=loop;
+        loopControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        ImGui::EndDisabled();
+        float modeWidth=165,spacing=ImGui::GetStyle().ItemSpacing.x;
+        float rightWidth=ImGui::CalcTextSize("Spectrogram").x+ImGui::GetFrameHeight()+ImGui::CalcTextSize("Mode").x+modeWidth+spacing*3;
+        float leftEnd=ImGui::GetItemRectMax().x;
+        // Keep every control usable at minimum width by wrapping the pinned pair.
+        float rightY=leftEnd+spacing>controlsOrigin.x+controlsWidth-rightWidth?ImGui::GetCursorScreenPos().y:controlsOrigin.y;
+        ImGui::SetCursorScreenPos({controlsOrigin.x+controlsWidth-rightWidth,rightY});
+        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Spectrogram");ImGui::SameLine();ImGui::Checkbox("##spectrogram",&showSpectrogram);
+        spectrogramControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Analyze the audible mix of visible layers. Hidden layers keep playing and exporting; their spectrum is omitted only from this view.");
+        if(showSpectrogram) {
+            bool hidden=false;for(int i=0;i<image.layerCount();++i) hidden|=!image.layer(i).visible;
+            if(hidden) spectrumView.requestVisible(image,audio.samples(),audio.documentRevision()+visibilityRevision);
+            else spectrumView.request(audio.samples());
+        }
+        ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Mode");ImGui::SameLine();ImGui::SetNextItemWidth(modeWidth);
+        int drawingMode=image.selected().spectralMode?1:0;
+        bool modeOpen=ImGui::BeginCombo("##mode",drawingMode?"Spectrum (Linear)":"Notes (Logarithmic)"),modeChanged=false;
+        modeControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(modeOpen) {
+            for(int i=0;i<2;++i) {
+                if(ImGui::Selectable(i?"Spectrum (Linear)":"Notes (Logarithmic)",drawingMode==i)) {drawingMode=i;modeChanged=true;}
+                if(i==1) spectrumModeOption={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+            }
+            ImGui::EndCombo();
+        }
+        if(modeChanged && (drawingMode==1)!=image.selected().spectralMode) {
+            pointer.finish(audio,image);
+            if(suppressConversionWarning) applyDrawingMode(image.selectedLayer,drawingMode==1);
+            else {conversionLayer=image.selectedLayer;pendingDrawingMode=drawingMode==1;conversionDontShowDraft=false;}
+        }
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Notes: musical pitch scale and waveform overtones. Spectrum: linear Hz and direct FFT-bin energy, without added waveform harmonics. Existing paint is converted by frequency; Undo restores it.");
+        auto spectrum=spectrumView.snapshot();
+        ImGui::PopStyleVar(2);
         ImVec2 origin=ImGui::GetCursorScreenPos();
         const float gutter=124;
         float w=std::max(200.0f,ImGui::GetContentRegionAvail().x-gutter-36);
-        float h=std::max(180.0f,ImGui::GetContentRegionAvail().y-215);
-        canvas={{origin.x+gutter,origin.y+15},{origin.x+gutter+w,origin.y+15+h}};
-        if(performance) {pointer.x=canvas.min.x+w*(.5f+.15f*std::sin(frames*.04f));pointer.y=canvas.min.y+h*.5f;}
+        float transportRowHeight=ImGui::GetTextLineHeight()+8;
+        float footerHeight=44+transportRowHeight+8+ImGui::GetFrameHeight();
+        float h=std::max(180.0f,ImGui::GetContentRegionAvail().y-35-footerHeight);
+        // Whole-sample overview controls the start of the visible time window.
+        Rect overview{{origin.x+gutter,origin.y+2},{origin.x+gutter+w,origin.y+32}};
+        float sampleDuration=std::max(.001f,image.seconds());
+        ImGui::SetCursorScreenPos(overview.min);ImGui::InvisibleButton("##time-view",{w,overview.h()});
+        timeViewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(ImGui::IsItemActivated()) {
+            pointer.finish(audio,image);
+            float mouseTime=(ImGui::GetIO().MousePos.x-overview.min.x)/w*sampleDuration;
+            float markerX=overview.min.x+w*std::clamp(pointer.time.start/sampleDuration,0.0f,1.0f);
+            viewGrabOffset=std::abs(ImGui::GetIO().MousePos.x-markerX)<10?pointer.time.start-mouseTime:0;
+        }
+        if(ImGui::IsItemActive() && ImGui::IsMouseDown(0))
+            pointer.time.start=std::clamp((ImGui::GetIO().MousePos.x-overview.min.x)/w*sampleDuration+viewGrabOffset,TimeViewport::minStart,TimeViewport::maxStart);
+        if(ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        auto* overviewDraw=ImGui::GetWindowDrawList();
+        if(showSpectrogram && spectrum.updating) overviewDraw->AddText({origin.x+8,overview.min.y+9},muted,"Updating...");
+        Rect overviewFrame{{overview.min.x-3,overview.min.y},{overview.max.x+3,overview.max.y+1}};
+        overviewDraw->AddRectFilled(overviewFrame.min,overviewFrame.max,IM_COL32(9,15,24,255));
+        float visibleStart=overview.min.x+w*std::clamp(pointer.time.start/sampleDuration,0.0f,1.0f);
+        float visibleEnd=overview.min.x+w*std::clamp((pointer.time.start+pointer.time.span())/sampleDuration,0.0f,1.0f);
+        overviewDraw->AddRectFilled({visibleStart,overview.min.y+1},{visibleEnd,overview.max.y-1},IM_COL32(97,226,201,35));
+        overviewDraw->AddRect({overviewFrame.min.x+.5f,overviewFrame.min.y+.5f},{overviewFrame.max.x-.5f,overviewFrame.max.y-.5f},IM_COL32(94,128,150,220));
+        overviewDraw->AddLine({visibleStart,overview.min.y+2},{visibleStart,overview.max.y-2},ink,2);
+        overviewDraw->AddRectFilled({std::clamp(visibleStart-4,overview.min.x,overview.max.x-8),overview.min.y+2},{std::clamp(visibleStart-4,overview.min.x,overview.max.x-8)+8,overview.min.y+9},ink);
+        drawTimeTicks(overviewDraw,overview,0,sampleDuration,muted);
+        canvas={{origin.x+gutter,origin.y+35},{origin.x+gutter+w,origin.y+35+h}};
+        if(performance && !eraserPerformance) {pointer.x=canvas.min.x+w*(.5f+.15f*std::sin(frames*.04f));pointer.y=canvas.min.y+h*.5f;}
         pointer.updateNoteLock(canvas);
         float cursorY=pointer.canvasY(canvas);
         auto* dl=ImGui::GetWindowDrawList();
-        if(smoke && smokeProjectVerified && smokeDefaultScaleVerified) pointer.time.start=-pointer.time.span()*.25f;
+        if(smoke && smokeProjectVerified && smokeDefaultScaleVerified && smokeDockStage<82) pointer.time.start=-pointer.time.span()*.25f;
         auto& view=pointer.view;
-        const bool canvasInteractive=!importJob.valid() && pendingAction==DocumentAction::None &&
+        const bool canvasInteractive=!importJob.valid() && !pendingDrawingMode && pendingAction==DocumentAction::None &&
             !saveThenContinue && !picker.busy() &&
             !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel);
         ImGui::GetIO().MouseDrawCursor=false;
-        bool showStamp=canvasInteractive && !pointer.spaceHeld && !pointer.panning &&
-            (canvas.contains(pointer.x,cursorY) || pointer.gesture.active());
+        bool showStamp=!selectTool && canvasInteractive && !pointer.spaceHeld && !pointer.panning &&
+            ((canvas.contains(pointer.x,cursorY) && !overPanel({pointer.x,cursorY})) || pointer.gesture.active());
         ImVec2 stampTip{pointer.x,cursorY};
         if(showStamp) {
             if(pointer.gesture.mode==BrushDrag::Size) {
@@ -1248,20 +2079,52 @@ int run(bool smoke,bool performance=false) {
             }
             float inputPressure=pointer.down && !pointer.gesture.active()?pointer.pressure:1.0f;
             cursorPreview.update(image,stampTip.x-canvas.min.x,stampTip.y-canvas.min.y,w,h,
-                                 brush,inputPressure,view.bottom,view.top(),pointer.time.start,pointer.time.span());
+                                 brush,inputPressure,image.selected().spectralMode?float(image.selected().rowForHz(view.frequencyAt(1))):view.bottom,image.selected().spectralMode?float(image.selected().rowForHz(view.frequencyAt(0))):view.top(),pointer.time.start,pointer.time.span());
         }
         Uint64 rasterStart=performance?SDL_GetTicksNS():0;
-        canvasRaster.update(image,showStamp?&cursorPreview:nullptr,pointer.time.start,pointer.time.span(),
-                            view.bottom,view.top(),audio.requestedCount(),pointer.stroke || (performance && frames>=90),
-                            [](float energy,WaveMix density,float baseline) {return canvasColor(energy,density,baseline);});
-        SDL_Rect textureRegion{0,canvasRaster.firstRow,Spectrogram::columns,canvasRaster.rowCount};
-        SDL_UpdateTexture(texture,&textureRegion,canvasRaster.pixels.data()+size_t(canvasRaster.firstRow)*Spectrogram::columns,Spectrogram::columns*4);
+        auto& raster=showSpectrogram?spectrumRaster:canvasRaster;
+        if(showSpectrogram && spectrum.image) {
+            raster.update(*spectrum.image,nullptr,pointer.time.start,pointer.time.span(),view.bottom,view.top(),spectrum.revision*2+1,false,
+                [](float energy,WaveMix,float) {
+                    float value=energy>0?std::clamp((20*std::log10(energy*.035f)+80)/70,0.0f,1.0f):0;
+                    return IM_COL32(int(14+241*std::clamp(value*2-.4f,0.0f,1.0f)),int(21+234*std::clamp(value*2-1,0.0f,1.0f)),int(33+222*std::clamp(value*3,0.0f,1.0f)),255);
+                },view.linear,h);
+        } else {
+            bool force=performance && frames>=90;
+            force|=!paintRasterWasActive || rasterDocumentRevision!=audio.documentRevision()+visibilityRevision;
+            raster.update(image,showSpectrogram?nullptr:showStamp?&cursorPreview:nullptr,pointer.time.start,pointer.time.span(),
+                            view.bottom,view.top(),showSpectrogram?audio.requestedCount()*2+visibilityRevision:audio.documentRevision()+pointer.paintRevision+visibilityRevision,force,
+                            [&](float energy,WaveMix density,float baseline) {
+                                if(!view.linear) return canvasColor(energy,density,baseline);
+                                float value=energy>0?std::clamp((20*std::log10(energy*.035f)+80)/70,0.0f,1.0f):0;
+                                return IM_COL32(int(14+241*std::clamp(value*2-.4f,0.0f,1.0f)),int(21+234*std::clamp(value*2-1,0.0f,1.0f)),int(33+222*std::clamp(value*3,0.0f,1.0f)),255);
+                            },view.linear,h,pointer.paintDamage?&*pointer.paintDamage:nullptr);
+        }
+        paintRasterWasActive=!showSpectrogram;rasterDocumentRevision=audio.documentRevision()+visibilityRevision;pointer.paintDamage.reset();
+        SDL_Rect textureRegion{0,raster.firstRow,Spectrogram::columns,raster.rowCount};
+        SDL_UpdateTexture(texture,&textureRegion,raster.pixels.data()+size_t(raster.firstRow)*Spectrogram::columns,Spectrogram::columns*4);
         if(performance) rasterNs+=SDL_GetTicksNS()-rasterStart;
+        // Shared frame with two pixels of clear space inside its border and divider.
+        Rect plotFrame{{origin.x,canvas.min.y-3},{canvas.max.x+3,canvas.max.y+3}};
+        float scaleDivider=canvas.min.x-3;
+        dl->AddRectFilled(plotFrame.min,plotFrame.max,IM_COL32(9,15,24,255));
+        dl->AddRect({plotFrame.min.x+.5f,plotFrame.min.y+.5f},{plotFrame.max.x-.5f,plotFrame.max.y-.5f},IM_COL32(94,128,150,220));
+        dl->AddLine({scaleDivider+.5f,plotFrame.min.y},{scaleDivider+.5f,plotFrame.max.y},IM_COL32(94,128,150,220));
         dl->AddImage((ImTextureID)(intptr_t)texture,canvas.min,canvas.max,
-                     {0,(Spectrogram::rows-.5f-view.top())/Spectrogram::rows},
-                     {1,(Spectrogram::rows-.5f-view.bottom)/Spectrogram::rows});
+                     {0,view.linear?.5f/Spectrogram::rows:(Spectrogram::rows-.5f-view.top())/Spectrogram::rows},
+                     {1,view.linear?(raster.rowCount-.5f)/Spectrogram::rows:(Spectrogram::rows-.5f-view.bottom)/Spectrogram::rows});
+        std::vector<double> frequencyTicks;
+        if(view.linear) {
+            double raw=(view.frequencyAt(0)-view.frequencyAt(1))*45/h,power=std::pow(10.0,std::floor(std::log10(raw)));
+            double scaled=raw/power,step=(scaled<1.5?1:scaled<3?2:scaled<7?5:10)*power;
+            for(double hz=std::ceil(view.frequencyAt(1)/step)*step;hz<=view.frequencyAt(0);hz+=step) frequencyTicks.push_back(hz);
+        }
         dl->PushClipRect(canvas.min,canvas.max,true);
-        for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
+        for(double hz:frequencyTicks) {
+            float y=canvas.min.y+view.normalizedY(float(Spectrogram::rowForFrequency(hz)))*h;
+            dl->AddLine({canvas.min.x,y},{canvas.max.x,y},IM_COL32(139,181,196,85),1);
+        }
+        if(!view.linear) for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
             float y=canvas.min.y+view.normalizedY(Spectrogram::rowForMidi(float(note)))*h;
             bool octave=note%12==0;
             dl->AddLine({canvas.min.x,y},{canvas.max.x,y},octave?IM_COL32(139,181,196,110):IM_COL32(103,128,152,30),octave?1.2f:1.0f);
@@ -1269,7 +2132,7 @@ int run(bool smoke,bool performance=false) {
         // Conventional hearing-range guides share the canvas frequency mapping.
         for(double hz:{20.0,20000.0}) {
             float row=float(Spectrogram::rowForFrequency(hz));
-            if(hz>Spectrogram::maxFrequency || row<view.bottom || row>view.top()) continue;
+            if(hz>Spectrogram::maxFrequency || hz<view.frequencyAt(1) || hz>view.frequencyAt(0)) continue;
             float y=canvas.min.y+view.normalizedY(row)*h;
             for(float x=canvas.min.x;x<canvas.max.x;x+=13)
                 dl->AddLine({x,y},{std::min(x+8,canvas.max.x),y},IM_COL32(255,140,0,255),2);
@@ -1292,7 +2155,7 @@ int run(bool smoke,bool performance=false) {
         }
         float playX=canvas.min.x+w*pointer.time.normalizedX(audio.position());
         dl->AddLine({playX,canvas.min.y},{playX,canvas.max.y},IM_COL32(255,202,122,255),2);
-        if(canvasInteractive && canvas.contains(pointer.x,cursorY) && !pointer.spaceHeld && !pointer.panning && !pointer.gesture.active()) {
+        if(canvasInteractive && canvas.contains(pointer.x,cursorY) && !overPanel({pointer.x,cursorY}) && !pointer.spaceHeld && !pointer.panning && !pointer.gesture.active()) {
             ImVec2 tip{pointer.x,cursorY};
             ImU32 c=brush.erase?IM_COL32(255,136,140,230):ink;
             // The fill is the predicted canvas texture, not alpha-blended rings.
@@ -1300,8 +2163,31 @@ int run(bool smoke,bool performance=false) {
             dl->AddLine({tip.x-3,tip.y},{tip.x+3,tip.y},c);dl->AddLine({tip.x,tip.y-3},{tip.x,tip.y+3},c);
         }
         dl->PopClipRect();
+        // Extend pitch guides behind the labels, with a lower contrast than the canvas grid.
+        dl->PushClipRect({origin.x+3,canvas.min.y},{scaleDivider-2,canvas.max.y},true);
+        for(double hz:frequencyTicks) {
+            float y=canvas.min.y+view.normalizedY(float(Spectrogram::rowForFrequency(hz)))*h;
+            dl->AddLine({origin.x+3,y},{scaleDivider-2,y},IM_COL32(139,181,196,32));
+        }
+        if(!view.linear) for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
+            float y=canvas.min.y+view.normalizedY(Spectrogram::rowForMidi(float(note)))*h;
+            dl->AddLine({origin.x+3,y},{scaleDivider-2,y},note%12==0?IM_COL32(139,181,196,40):IM_COL32(103,128,152,18));
+        }
+        for(double hz:{20.0,20000.0}) {
+            float y=canvas.min.y+view.normalizedY(float(Spectrogram::rowForFrequency(hz)))*h;
+            for(float x=canvas.min.x-13;x>=origin.x-8;x-=13)
+                dl->AddLine({x,y},{x+8,y},IM_COL32(255,140,0,65));
+        }
+        dl->PopClipRect();
+        dl->PushClipRect({origin.x+3,canvas.min.y},{canvas.min.x-12,canvas.max.y},true);
+        for(double hz:frequencyTicks) {
+            float y=canvas.min.y+view.normalizedY(float(Spectrogram::rowForFrequency(hz)))*h;
+            if(y<canvas.min.y+14 || y>canvas.max.y-14) continue;
+            char label[32];std::snprintf(label,sizeof(label),hz>=1000?"%.1f kHz":"%.0f Hz",hz>=1000?hz/1000:hz);
+            dl->AddText({origin.x+8,y-6},ink,label);
+        }
         static const char* axisNotes[]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-        for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
+        if(!view.linear) for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
             float row=Spectrogram::rowForMidi(float(note));
             float y=canvas.min.y+view.normalizedY(row)*h;
             if(y<canvas.min.y-.5f || y>canvas.max.y+.5f) continue;
@@ -1317,7 +2203,7 @@ int run(bool smoke,bool performance=false) {
             } else {
                 // Alternating columns give adjacent semitones room at the six-octave scale.
                 float labelY=std::clamp(y-5,canvas.min.y+1,canvas.max.y-11);
-                dl->AddText(smallAxisFont,10,{origin.x+(note%2?101.0f:79.0f),labelY},muted,label);
+                dl->AddText(smallAxisFont,10,{origin.x+(note%2?92.0f:79.0f),labelY},muted,label);
             }
         }
         if(view.top()>=Spectrogram::rows-1-.01f) {
@@ -1326,49 +2212,56 @@ int run(bool smoke,bool performance=false) {
             dl->AddText({origin.x+8,canvas.min.y+2},ink,label);
         }
         if(view.bottom<.01f) dl->AddText({origin.x+8,canvas.max.y-14},ink,"1 Hz");
+        dl->PopClipRect();
+        if(canvasInteractive && cursorY>=canvas.min.y && cursorY<=canvas.max.y && pointer.x>=origin.x && pointer.x<=canvas.max.x && !overPanel({pointer.x,pointer.y})) {
+            dl->PushClipRect({origin.x+3,canvas.min.y},{scaleDivider,canvas.max.y},true);
+            dl->AddTriangleFilled({scaleDivider-1,cursorY},{scaleDivider-7,cursorY-3},{scaleDivider-7,cursorY+3},ink);
+            dl->PopClipRect();
+        }
         ImGui::SetCursorScreenPos({canvas.max.x+8,canvas.min.y});
         float scroll=view.bottom;
         if(ImGui::VSliderFloat("##pitch-scroll",{16,h},&scroll,0,view.maxBottom(),"")) {
             pointer.finish(audio,image);view.bottom=scroll;
         }
-        ImGui::SetCursorScreenPos(origin);ImGui::Dummy({gutter+w,h+30});
+        ImGui::SetCursorScreenPos(origin);ImGui::Dummy({gutter+w,h+62});
         // The time ruler has its own border; playback controls remain outside it.
-        ImVec2 timelineMin{canvas.min.x-4,canvas.max.y+1};
-        ImVec2 timelineMax{canvas.max.x+4,canvas.max.y+36};
-        dl->AddRectFilled(timelineMin,timelineMax,IM_COL32(9,15,24,255),4);
-        dl->AddRect(timelineMin,timelineMax,IM_COL32(94,128,150,220),4,0,1.2f);
-        // The bottom ruler is a seek surface independent of the drawing surface.
-        ImGui::SetCursorScreenPos({canvas.min.x,canvas.max.y+5});
-        ImVec2 ruler=ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("Timeline",{w,30});
+        ImVec2 timelineMin{canvas.min.x-3,canvas.max.y+2};
+        ImVec2 timelineMax{canvas.max.x+3,canvas.max.y+36};
+        dl->AddRectFilled(timelineMin,timelineMax,IM_COL32(9,15,24,255));
+        dl->AddRect({timelineMin.x+.5f,timelineMin.y+.5f},{timelineMax.x-.5f,timelineMax.y-.5f},IM_COL32(94,128,150,220));
+        // The arrow and time ruler share one seek surface and retain capture
+        // during drags, including when the pointer leaves the timeline.
+        ImGui::SetCursorScreenPos({canvas.min.x,canvas.max.y+4});
+        ImGui::InvisibleButton("Timeline",{w,32});
         rulerControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)) audio.seek(pointer.time.timeAt(std::clamp((ImGui::GetIO().MousePos.x-ruler.x)/w,0.0f,1.0f)));
-        for(int i=0;i<=8;++i) {
-            char text[24];std::snprintf(text,sizeof(text),pointer.time.span()<1?"%.3f":"%.2f",pointer.time.timeAt(float(i)/8));
-            float x=ruler.x+w*i/8;dl->AddText({std::clamp(x-13,ruler.x,ruler.x+w-30),ruler.y+6},muted,text);
+        bool timelineActive=ImGui::IsItemActive(),timelineHovered=ImGui::IsItemHovered();
+        if(timelineActive && ImGui::IsMouseDown(0)) audio.seek(pointer.time.timeAt(std::clamp((ImGui::GetIO().MousePos.x-canvas.min.x)/w,0.0f,1.0f)));
+        if(timelineActive || timelineHovered) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        drawTimeTicks(dl,rulerControl,pointer.time.start,pointer.time.span(),muted);
+        playheadControl={{playX-10,canvas.max.y+4},{playX+10,canvas.max.y+19}};
+        if(playX>=canvas.min.x && playX<=canvas.max.x) {
+            ImVec2 arrow[]={{playX-7,canvas.max.y+4},{playX+7,canvas.max.y+4},{playX+7,canvas.max.y+10},{playX,canvas.max.y+17},{playX-7,canvas.max.y+10}};
+            dl->PushClipRect(timelineMin,timelineMax,true);
+            dl->AddConvexPolyFilled(arrow,5,timelineActive?IM_COL32(255,224,165,255):IM_COL32(255,202,122,255));
+            dl->PopClipRect();
         }
-        ImGui::SetCursorScreenPos({origin.x,canvas.max.y+38});
-        if(ImGui::Button("< Earlier")) pointer.time.scroll(-pointer.time.span());
-        ImGui::SameLine();if(ImGui::Button("Later >")) pointer.time.scroll(pointer.time.span());
-        ImGui::SameLine();float timeStart=pointer.time.start;ImGui::SetNextItemWidth(-1);
-        if(ImGui::SliderFloat("##time-view",&timeStart,std::min(-pointer.time.span(),pointer.time.start-pointer.time.span()),std::max(image.seconds()+pointer.time.span(),pointer.time.start+pointer.time.span()),"View from %.2f s")) {
-            pointer.finish(audio,image);pointer.time.start=std::clamp(timeStart,TimeViewport::minStart,TimeViewport::maxStart);
-        }
-        timeViewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SetCursorScreenPos({origin.x,canvas.max.y+78});
+        ImVec2 transportOrigin{origin.x,canvas.max.y+44};
+        ImGui::SetCursorScreenPos(transportOrigin);float transportWidth=ImGui::GetContentRegionAvail().x;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{7,4});
         ImGui::BeginDisabled(!audio.available());
-        float seek=audio.position();ImGui::SetNextItemWidth(-1);
-        if(ImGui::SliderFloat("##seek",&seek,0,std::max(.001f,audio.contentDuration()),"Playback %.3f s")) audio.seek(seek);
-        seekControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::Button("|< Start")) audio.seek(0);
+        float buttonWidth=80,playWidth=80,buttonGap=ImGui::GetStyle().ItemSpacing.x;
+        float buttonsWidth=buttonWidth*2+playWidth+buttonGap*2;
+        ImGui::SetCursorScreenPos({transportOrigin.x+(transportWidth-buttonsWidth)*.5f,transportOrigin.y});
+        if(ImGui::Button("|< Start",{buttonWidth,0})) audio.seek(0);
         playbackControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();if(ImGui::Button(audio.playing?"Pause":"Play",{90,0})) audio.toggle();
-        ImGui::SameLine();if(ImGui::Button("End >|")) {audio.playing=false;audio.seek(audio.contentDuration());}
-        ImGui::SameLine();bool loop=audio.loop;if(ImGui::Checkbox("Loop",&loop)) audio.loop=loop;
-        ImGui::SameLine();float gain=audio.gain;ImGui::SetNextItemWidth(140);if(ImGui::SliderFloat("Volume",&gain,0,1,"%.2f")) audio.gain=gain;
-        volumeControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();ImGui::Text("%.2f / %.2f s",audio.position(),audio.contentDuration());
-        ImGui::EndDisabled();
+        ImGui::SameLine();if(ImGui::Button(audio.playing?"Pause":"Play",{playWidth,0})) audio.toggle();
+        playButtonControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        ImGui::SameLine();if(ImGui::Button("End >|",{buttonWidth,0})) {audio.playing=false;audio.seek(audio.contentDuration());}
+        endButtonControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        char playbackTime[64];std::snprintf(playbackTime,sizeof(playbackTime),"%.2f / %.2f s",audio.position(),audio.contentDuration());
+        dl->AddText({endButtonControl.max.x+12,transportOrigin.y+4},muted,playbackTime);
+        ImGui::EndDisabled();ImGui::PopStyleVar();
+        ImGui::SetCursorScreenPos({origin.x,transportOrigin.y+transportRowHeight+8});
         ImGui::BeginDisabled(importJob.valid() || picker.busy());
         auto truncate=[&](bool before) {
             pointer.finish(audio,image);pointer.history.begin(image);
@@ -1380,18 +2273,38 @@ int run(bool smoke,bool performance=false) {
         };
         if(ImGui::Button("Truncate before")) truncate(true);
         ImGui::SameLine();if(ImGui::Button("Truncate after")) truncate(false);
-        if(smoke && frames==133 && ImGui::GetItemRectMax().y>vp->WorkPos.y+vp->WorkSize.y-20) {
+        truncateControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        if(smoke && frames==133 && truncateControl.max.y>ImGui::GetCurrentWindow()->WorkRect.Max.y+1) {
             SDL_Log("Playback controls do not fit the minimum window height");result=6;running=false;
         }
-        ImGui::EndDisabled();
-        if(!audio.available()) ImGui::TextColored({1,.5f,.5f,1},"Audio unavailable: %s",audio.error.c_str());
-        else ImGui::TextDisabled("%s",status.c_str());
-        if(canvasInteractive && canvas.contains(pointer.x,cursorY)) {
-            float row=view.rowAt((cursorY-canvas.min.y)/h);
-            std::string note=nearestNoteLabel(row);
-            ImGui::SameLine();ImGui::TextColored({.38f,.89f,.79f,1},"  %s / %.1f Hz",note.c_str(),Spectrogram::frequency(row));
-            ImGui::SetMouseCursor(pointer.spaceHeld || pointer.panning?ImGuiMouseCursor_Hand:ImGuiMouseCursor_None);
+        if(smoke && frames==133) {
+            float center=ImGui::GetWindowPos().x+ImGui::GetWindowSize().x*.5f;
+            auto* toolbar=ImGui::FindWindowByName("##MainMenuBar");
+            if(canvasZoomControl.min.y<toolbar->Pos.y+4 || zoomControl.max.y>toolbar->Pos.y+toolbar->Size.y-4) {
+                SDL_Log("Main toolbar controls must retain top and bottom margins");result=6;running=false;
+            }
+            if(std::abs((playbackControl.min.x+endButtonControl.max.x)*.5f-center)>1 ||
+               std::abs(volumeControl.min.y-tempoControl.min.y)>1 ||
+               std::abs(loopControl.min.y-tempoControl.min.y)>1 ||
+               volumeControl.min.x<=tempoInputControl.max.x || loopControl.min.x<=volumeControl.max.x ||
+               std::abs(truncateControl.max.y-ImGui::GetCurrentWindow()->WorkRect.Max.y)>1) {
+                SDL_Log("Transport must keep its buttons centered, place Volume/Loop beside tempo, and fill the footer");result=6;running=false;
+            }
         }
+        ImGui::EndDisabled();
+        std::string footerStatus=audio.available()?status:"Audio unavailable: "+audio.error;
+        if(!footerStatus.empty()) {
+            ImGui::SameLine();ImVec2 statusMin=ImGui::GetCursorScreenPos();
+            float statusWidth=std::max(1.0f,ImGui::GetContentRegionAvail().x),statusHeight=ImGui::GetFrameHeight();
+            ImGui::InvisibleButton("##status-message",{statusWidth,statusHeight});
+            ImGui::PushStyleColor(ImGuiCol_Text,audio.available()?ImGui::ColorConvertU32ToFloat4(muted):ImVec4{1,.5f,.5f,1});
+            ImVec2 textMin{statusMin.x,statusMin.y+(statusHeight-ImGui::GetTextLineHeight())*.5f},textMax{statusMin.x+statusWidth,statusMin.y+statusHeight};
+            ImGui::RenderTextEllipsis(dl,textMin,textMax,textMax.x,textMax.x,footerStatus.c_str(),nullptr,nullptr);
+            ImGui::PopStyleColor();
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",footerStatus.c_str());
+        }
+        if(canvasInteractive && canvas.contains(pointer.x,cursorY))
+            ImGui::SetMouseCursor(pointer.spaceHeld || pointer.panning?ImGuiMouseCursor_Hand:ImGuiMouseCursor_None);
         if(canvasInteractive && pointer.gesture.active()) {
             const auto& gesture=pointer.gesture;
             auto* overlay=ImGui::GetForegroundDrawList();
@@ -1413,7 +2326,7 @@ int run(bool smoke,bool performance=false) {
             overlay->AddText({tip.x+12,tip.y+12},c,label);
             ImGui::SetMouseCursor(ImGuiMouseCursor_None);
         }
-        if(canvasInteractive && (canvas.contains(pointer.x,cursorY) || pointer.gesture.active()))
+        if(canvasInteractive && ((canvas.contains(pointer.x,cursorY) && !overPanel({pointer.x,cursorY})) || pointer.gesture.active()))
             drawCursorNote(stampTip,showStamp?brush.radius:0,canvas,view);
         if(!canvasInteractive) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
@@ -1422,7 +2335,31 @@ int run(bool smoke,bool performance=false) {
             ImGui::GetIO().MouseDrawCursor=penUi.active() && !picker.busy();
             if(ImGui::GetIO().MouseDrawCursor) SDL_HideCursor();else SDL_ShowCursor();
         }
-        ImGui::EndDisabled();ImGui::End();
+        ImGui::EndDisabled();ImGui::End();ImGui::PopStyleVar();
+        panelDocking.finishFrame(dockspace);
+        if(pendingDrawingMode && !ImGui::IsPopupOpen("Convert drawing mode?")) ImGui::OpenPopup("Convert drawing mode?");
+        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Always,{.5f,.5f});
+        ImGui::SetNextWindowSize({480,0},ImGuiCond_Always);
+        if(ImGui::BeginPopupModal("Convert drawing mode?",nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove)) {
+            if(!pendingDrawingMode) ImGui::CloseCurrentPopup();
+            else {
+                ImGui::Text("Convert %s to %s mode?",image.layer(conversionLayer).layerName.c_str(),*pendingDrawingMode?"Spectrum":"Notes");
+                ImGui::Spacing();ImGui::TextWrapped("This is a visually destructive conversion. Switching back will not restore the original appearance.");
+                ImGui::TextWrapped("Undo can restore the original only while this change remains in history.");
+                ImGui::Spacing();ImGui::Checkbox("Don't show this again",&conversionDontShowDraft);
+                conversionSuppressControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Remembered when you press OK. Cancel leaves the warning enabled.");
+                if(ImGui::Button("OK",{90,0})) {
+                    bool target=*pendingDrawingMode;pendingDrawingMode.reset();
+                    suppressConversionWarning=conversionDontShowDraft;applyDrawingMode(conversionLayer,target);ImGui::CloseCurrentPopup();
+                }
+                conversionOkControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                ImGui::SameLine();bool cancel=ImGui::Button("Cancel",{90,0});
+                conversionCancelControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};ImGui::SetItemDefaultFocus();
+                if(cancel || ImGui::IsKeyPressed(ImGuiKey_Escape)) {pendingDrawingMode.reset();conversionDontShowDraft=false;ImGui::CloseCurrentPopup();}
+            }
+            ImGui::EndPopup();
+        }
         if(pendingAction!=DocumentAction::None && !saveThenContinue && !picker.busy() && !ImGui::IsPopupOpen("Unsaved changes")) ImGui::OpenPopup("Unsaved changes");
         // Reapply centering after minimized (zero-sized) frames and viewport changes.
         ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Always,{.5f,.5f});
@@ -1473,8 +2410,17 @@ int run(bool smoke,bool performance=false) {
         ImGui::Render();
         SDL_SetRenderDrawColor(renderer,14,19,27,255);SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(),renderer);
+        if(smoke && smokeLayerFrame>=0 && frames==smokeLayerFrame+25) {
+            if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-layer-muted.bmp");SDL_DestroySurface(shot);}
+        }
+        if(smoke && smokeDockStage==115) {
+            if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-layer-hidden.bmp");SDL_DestroySurface(shot);}
+        }
         if(smoke && importJob.valid() && smokeCancelStage==2 && !smokeImportCaptured) {
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-import.bmp");SDL_DestroySurface(shot);smokeImportCaptured=true;}
+        }
+        if(smoke && smokeModeFrame>=0 && frames-smokeModeFrame==8) {
+            if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-conversion-warning.bmp");SDL_DestroySurface(shot);}
         }
         if(smoke && frames==37) {
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-high.bmp");SDL_DestroySurface(shot);}
@@ -1507,7 +2453,7 @@ int run(bool smoke,bool performance=false) {
                              frames==159?"smoke-wave-sine.bmp":frames==162?"smoke-wave-square.bmp":"smoke-timbre.bmp";
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,name);SDL_DestroySurface(shot);}
         }
-        if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && smokeDefaultScaleVerified && !audio.rendering) {
+        if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && smokeDefaultScaleVerified && smokeLayersVerified && smokeModesVerified && smokeDockVerified && !audio.rendering) {
             SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr);
             bool captured=shot && SDL_SaveBMP(shot,"smoke.bmp");
             if(shot) SDL_DestroySurface(shot);
@@ -1516,7 +2462,7 @@ int run(bool smoke,bool performance=false) {
         }
         SDL_RenderPresent(renderer);++frames;
         if(performance && (frames==90 || frames==180)) {
-            SDL_Log("Performance (%s): %.1f fps, %.3f ms/frame canvas raster",frames==90?"hover":"full visible redraw",90*1e9/double(SDL_GetTicksNS()-performanceStart),rasterNs/1e6/90);
+            SDL_Log("Performance (%s): %.1f fps, %.3f ms/frame canvas raster",frames==90?(eraserPerformance?"erase":"hover"):"full visible redraw",90*1e9/double(SDL_GetTicksNS()-performanceStart),rasterNs/1e6/90);
             performanceStart=SDL_GetTicksNS();rasterNs=0;
             if(frames==180) running=false;
         }
@@ -1548,4 +2494,9 @@ int run(bool smoke,bool performance=false) {
     SDL_DestroyRenderer(renderer);SDL_DestroyWindow(window);SDL_Quit();return result;
 }
 }
-int main(int argc,char** argv) {return run(argc>1 && std::string(argv[1])=="--smoke-test",argc>1 && std::string(argv[1])=="--performance-test");}
+int main(int argc,char** argv) {
+    std::string option=argc>1?argv[1]:"";
+    bool erase=option=="--erase-performance-test" || option=="--spectrum-erase-performance-test";
+    bool spectrum=option=="--spectrum-performance-test" || option=="--spectrum-erase-performance-test";
+    return run(option=="--smoke-test",erase || spectrum || option=="--performance-test",spectrum,erase);
+}

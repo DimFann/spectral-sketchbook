@@ -1,32 +1,48 @@
 # Spectral Sketchbook project format
 
-Extension: **`.ssk`**. Current write version: **3**; only version **3** can be opened. Version 3 uses 48 kHz and a 1 Hz-to-Nyquist pitch grid; older projects are rejected because their rate and frequency layout differ. Little-endian, uncompressed, self-contained. Saving embeds decoded mono audio and its magnitude baseline so originals need not remain at their import paths. The retained `[sourceOffset, sourceEnd)` range controls which original samples can sound after trims and future growth; underlying source backing is preserved in the file, while Undo history is not serialized.
+Extension: **`.ssk`**. Current write version: **5**; versions **3, 4, and 5** can be opened. Little-endian, uncompressed, self-contained. Version 4 added independent paint layers, phase seeds, gain, mute, and names; version 5 adds each layer's drawing mode and native FFT-bin storage. Version 4 layers retain Notes synthesis. Version 3 opens as one layer with aligned phase, gain 1, and no mute. Versions 1 and 2 used a different sample rate/pitch grid and remain unsupported.
 
-The header is 48 bytes:
+A version 5 file contains one root layer record, followed by its additional layer records. The root's paint is layer zero. Up to 15 additional layers are allowed (16 total); nested layer groups are rejected. Each record starts with the same 48-byte header:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| magic | 8 bytes | `SSKPROJ` followed by a zero byte |
-| version | uint32 | 3 |
+| magic | 8 bytes | `SSKPROJ` followed by zero |
+| version | uint32 | 3, 4, or 5 |
 | sample rate | uint32 | 48000 |
-| pitch rows | uint32 | 700 |
-| width | uint32 | Number of editable time columns, at least 1 |
-| length | uint32 | Allocated/rendered clip sample count; independent of the audible loop endpoint |
-| flags | uint32 | Bit 0: source PCM/baseline present. Bit 1: RGB timbre-density grid present. Other bits are rejected. |
-| source offset | uint32 | Absolute source sample index mapped to project time zero |
-| source end | uint32 | Exclusive retained source end; 0 when no source |
-| source count | uint32 | Embedded mono source sample count |
-| baseline width | uint32 | Reference grid columns; 0 when no source |
+| pitch rows | uint32 | 700 in Notes mode, 4097 in Spectrum mode |
+| width | uint32 | Editable time columns, at least 1 |
+| length | uint32 | Rendered clip sample count, independent of audible content end |
+| flags | uint32 | Bit 0: original PCM/baseline present; bit 1: RGB timbre densities present; bit 2: hidden layer (v5 only, clear means shown); other bits rejected |
+| source offset | uint32 | Absolute source sample mapped to layer time zero |
+| source end | uint32 | Exclusive retained source end; 0 without source |
+| source count | uint32 | Embedded mono sample count |
+| baseline width | uint32 | Baseline columns; 0 without source |
 
-Header payload follows in this order:
+Version 4 adds 20 bytes of metadata; version 5 extends this to 24 bytes:
 
-1. Editable amplitude grid: `width * 700` float32 values, row-major (low to high pitch), each finite in `[0,1]`.
-2. If flags bit 1 is set: `width * 700` RGB triples of finite float32 color densities in `[0,1]`, row-major. These are amplitude-weighted color components, not display RGB values. Each component must not exceed the painted amplitude (with a small rounding tolerance). A positive painted amplitude requires a nonzero density sum. For imports, painted amplitude means the positive excess above the reference baseline. Missing color data means pure sine, using sine synthesis.
-3. If flags bit 0 is set: baseline grid, `baseline width * 700` finite float32 values in `[0,1]`.
-4. If flags bit 0 is set: original decoded mono PCM, `source count` finite float32 values.
+| Field | Type | Meaning |
+| --- | --- | --- |
+| phase seed | uint32 | 0 aligns pitch rows; nonzero generates deterministic independent row phases |
+| layer gain | float32 | Finite value in [0,2] |
+| muted | uint32 | 0 or 1 |
+| name length | uint32 | Layer-name byte count, at most 128 |
+| additional layers | uint32 | 0-15 on root, exactly 0 on other records |
+| drawing mode (v5 only) | uint32 | 0: Notes / 700 rows; 1: Spectrum / 4097 bins |
 
-Expected size is exactly `48 + 4 * (width * 700 * colorMultiplier + baseline width * 700 + source count)` bytes, where `colorMultiplier` is 4 with a color grid and 1 otherwise. Load checks signature, version, pitch/rate layout, integer ranges, source bounds, exact file size, and finite/value ranges before accepting data. Payload reads are chunked with cancellation checks. Large valid projects remain constrained by RAM. `ProjectIO` returns an error or cancellation result without modifying the active document.
+The layer-name bytes follow immediately. Audio payload then follows in this order:
 
-Versions 1 and 2 used 44.1 kHz and 398 rows from C2 to 20 kHz. Version 2 added optional color data. Version 3 retains the color payload structure but changes the rate, row count, and pitch mapping; no migration is implemented. Older app builds cannot open version 3 saves. New format versions must be explicit: do not silently reinterpret existing fields. Changes to sample rate, pitch-row count, or row/time mapping need a migration or a new version. Preferences (brush settings and selected timbre, volume, Loop, meter/tempo, zoom/window layout) stay in the user preference file. Playhead, playback state, and undo/redo stacks are not project data.
+1. Amplitude grid: `width * rows` finite float32 values in [0,1], row-major, low to high pitch.
+2. Optional RGB densities: `width * rows` triples of finite float32 values in [0,1]. Each component is at most painted amplitude (allowing rounding tolerance); positive painted amplitude requires a positive density sum. Without colors, paint uses sine synthesis.
+3. Optional imported baseline: `baseline width * rows` finite float32 values in [0,1].
+4. Optional original mono PCM: `source count` finite float32 values.
+5. Additional complete layer records, in order.
 
-`saveProject` writes a sibling temporary file, validates sample values, closes it, and atomically replaces the destination. A failed save leaves the previous file intact. The UI marks a project clean only after a successful save; cancelled Save As leaves its filename unchanged.
+A version 3 record has no metadata, name, or child records; its audio payload starts at byte 48. A version 4 record's own payload starts at `68 + name length` bytes from the record start; version 5 starts at `72 + name length`. Versions 3 and 4 require 700 rows and use Notes synthesis. Version 5 validates the row count against the drawing-mode field. Its own audio payload size is `4 * (width * rows * (colors ? 4 : 1) + baseline width * rows + source count)`. The loader bounds-checks each record against the file before allocating, validates values and flat layer counts, and rejects trailing data after the final record. Payload reads check cancellation. Large valid files are constrained by RAM.
+
+Nonzero phase seeds use the version-4 `Spectrogram::rowPhase` integer hash (row XOR seed, shifts 16/15/16 with multipliers `0x7feb352d` and `0x846ca68b`) divided by 2^32 to get cycles. This is stable across playback, rendering, and saves. In Notes mode the index is a quarter-semitone row; in Spectrum mode it is an FFT bin. It offsets painted oscillators; original imported PCM retains its phase. Spectrum rows correspond to `bin * sampleRate / 8192`; bin 0 (DC) is not painted. Direct magnitude synthesis uses an 8192-point inverse FFT, 256-sample hops, global bin phases, and periodic-Hann overlap-add normalization. It does not use waveform harmonics; retained RGB densities are for later mode conversion. Each layer renders independently; gain/mute apply during summing and the final mix clamps at full scale. Phase is separate from RGB waveform density.
+
+The retained `[sourceOffset, sourceEnd)` range controls which imported samples can sound after trims and future growth. Undo history, playhead/playback state, active layer selection, and the derived FFT view are not serialized. Brush choices and the spectrogram-view toggle are preferences. Older builds cannot open version 5 saves.
+
+`saveProject` writes a sibling temporary file, validates each record, closes it, and atomically replaces the destination. Failure leaves the previous file intact. The UI marks a project clean only after a successful save; cancelled Save As leaves the filename unchanged. Opening errors/cancellation do not modify the active document.
+
+Layer visibility uses the optional v5 header flag bit 2 without changing metadata or payload offsets. Existing files without this bit open with all layers shown; v3/v4 continue to reject it. Earlier v5 builds that do not support visibility reject files containing hidden layers. Hidden paint remains stored and audible unless independently muted.

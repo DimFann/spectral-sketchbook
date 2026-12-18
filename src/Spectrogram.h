@@ -2,6 +2,9 @@
 #include <vector>
 #include <memory>
 #include <cmath>
+#include <cstdint>
+#include <atomic>
+#include <string>
 #include "WaveMix.h"
 
 namespace drawdaw {
@@ -26,6 +29,8 @@ struct SpectralReference {
 struct Spectrogram {
     static constexpr int columns = 384, sampleRate = 48000, rows = pitchRowCount(sampleRate);
     static constexpr double minFrequency=1.0, maxFrequency=sampleRate/2.0;
+    static constexpr int spectrumSize=8192,spectrumRows=spectrumSize/2+1;
+    static constexpr double spectrumBinHz=double(sampleRate)/spectrumSize;
     static constexpr int sampleCount = 2 * sampleRate;
     static constexpr float minimumEnergy=1.0f/255.0f; // Below one display intensity step is deleted.
     static constexpr float columnsPerSecond=(columns-1)/2.0f;
@@ -33,6 +38,34 @@ struct Spectrogram {
     static constexpr float rowForMidi(float midi) {return (midi-lowMidi)*4;}
     static constexpr float midiForRow(float row) {return lowMidi+row*.25f;}
     int width=columns, lengthSamples=sampleCount;
+    // The root is layer zero; children are flat additional paint tracks.
+    static constexpr int maxLayers=16;
+    std::vector<Spectrogram> layers;
+    int selectedLayer=0; // View state; not part of dirty comparison or file data.
+    // Session identity survives history and renaming, independently of labels.
+    static uint64_t newLayerIdentity() {static std::atomic<uint64_t> serial{0};return ++serial;}
+    uint64_t layerIdentity=newLayerIdentity(); // Not serialized or compared as content.
+    std::string layerName="Layer 1";
+    float layerGain=1;
+    bool muted=false;
+    bool visible=true;
+    bool spectralMode=false;
+    int rowCount() const {return spectralMode?spectrumRows:rows;}
+    double rowFrequency(double row) const {return spectralMode?std::clamp(row,0.0,double(spectrumRows-1))*spectrumBinHz:frequency(row);}
+    double rowForHz(double hz) const {return spectralMode?std::clamp(hz/spectrumBinHz,0.0,double(spectrumRows-1)):rowForFrequency(hz);}
+    void setSpectralMode(bool enabled);
+    uint32_t phaseSeed=0; // Zero aligns rows; nonzero gives stable random phases.
+    Spectrogram& layer(int index) {return index<=0?*this:layers.at(size_t(index-1));}
+    const Spectrogram& layer(int index) const {return index<=0?*this:layers.at(size_t(index-1));}
+    Spectrogram& selected() {return layer(std::clamp(selectedLayer,0,int(layers.size())));}
+    const Spectrogram& selected() const {return layer(std::clamp(selectedLayer,0,int(layers.size())));}
+    int layerCount() const {return 1+int(layers.size());}
+    int mixedLength() const {int count=lengthSamples;for(const auto& l:layers) count=std::max(count,l.lengthSamples);return count;}
+    static double rowPhase(int row,uint32_t seed) {
+        if(!seed) return 0;
+        uint32_t v=uint32_t(row)^seed;v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;v^=v>>16;
+        return double(v)/4294967296.0;
+    }
     std::vector<float> energy = std::vector<float>(columns * rows, 0.0f);
     // Empty means the original pure-sine canvas. Otherwise stores RGB densities.
     std::vector<WaveMix> timbre;
@@ -47,7 +80,7 @@ struct Spectrogram {
     WaveMix blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row) const;
     WaveMix sampleColor(float column,int row) const;
     void enableColor();
-    float seconds() const {return float(lengthSamples)/sampleRate;}
+    float seconds() const {return float(mixedLength())/sampleRate;}
     void resizeWidth(int count);
     void truncateBefore(int sample);
     void truncateAfter(int sample);
@@ -55,11 +88,12 @@ struct Spectrogram {
     static double frequency(double row);
     static double rowForFrequency(double hz);
     // Coordinates and radius are in screen pixels, giving a round brush at any size.
-    void stamp(float x, float y, float width, float height, float radius,
+    bool stamp(float x, float y, float width, float height, float radius,
                float softness, float pressure, bool erase,
                float bottomRow=0, float topRow=rows-1,
                float timeStart=0,float timeSpan=2,WaveMix paint={});
     void clear();
 };
 std::vector<float> synthesize(const Spectrogram& image,ImportControl* control=nullptr);
+std::vector<float> synthesizeLayer(const Spectrogram& image,ImportControl* control=nullptr);
 }
