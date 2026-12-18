@@ -33,7 +33,7 @@ public:
                 for(const auto& s:past) {
                     for(int i=0;i<s.layerCount();++i) {
                         const auto& l=s.layer(i);
-                        count+=l.energy.size()*sizeof(float)+l.timbre.size()*sizeof(WaveMix);
+                        count+=l.energy.size()*sizeof(float)+l.timbre.size()*sizeof(WaveMix)+l.phaseSeeds.size()*sizeof(uint32_t);
                         if(l.sourcePcm && shared.insert(l.sourcePcm.get()).second) count+=l.sourcePcm->size()*sizeof(float);
                         if(l.reference && shared.insert(l.reference.get()).second) count+=l.reference->energy.size()*sizeof(float);
                     }

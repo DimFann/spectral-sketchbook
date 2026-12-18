@@ -65,7 +65,7 @@ int main() {
     auto legacy=data;legacy[8]=3;legacy.erase(48,24+aligned.layerName.size());
     {std::ofstream out(path,std::ios::binary);out.write(legacy.data(),legacy.size());}
     loaded=loadProject(path);check(loaded.image && loaded.image->visible && *loaded.image==aligned && synthesize(*loaded.image)==old,"Version 3 projects must open with their original aligned phases");
-    auto invalidFlags=data;invalidFlags[28]=char(static_cast<unsigned char>(invalidFlags[28])|8);
+    auto invalidFlags=data;invalidFlags[28]=char(static_cast<unsigned char>(invalidFlags[28])|16);
     {std::ofstream out(path,std::ios::binary);out.write(invalidFlags.data(),invalidFlags.size());}
     check(!loadProject(path).image,"Unknown project flag bits must still be rejected");
     auto invalid=data;invalid[64]=16;

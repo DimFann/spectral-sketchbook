@@ -55,6 +55,9 @@ struct Spectrogram {
     double rowForHz(double hz) const {return spectralMode?std::clamp(hz/spectrumBinHz,0.0,double(spectrumRows-1)):rowForFrequency(hz);}
     void setSpectralMode(bool enabled);
     uint32_t phaseSeed=0; // Zero aligns rows; nonzero gives stable random phases.
+    // Optional per-cell stroke seeds. Empty grids retain the legacy layer seed.
+    std::vector<uint32_t> phaseSeeds;
+    uint32_t seedAt(int x,int row) const {return phaseSeeds.empty() || x<0 || x>=width?phaseSeed:phaseSeeds[size_t(row)*width+x];}
     Spectrogram& layer(int index) {return index<=0?*this:layers.at(size_t(index-1));}
     const Spectrogram& layer(int index) const {return index<=0?*this:layers.at(size_t(index-1));}
     Spectrogram& selected() {return layer(std::clamp(selectedLayer,0,int(layers.size())));}
@@ -91,7 +94,7 @@ struct Spectrogram {
     bool stamp(float x, float y, float width, float height, float radius,
                float softness, float pressure, bool erase,
                float bottomRow=0, float topRow=rows-1,
-               float timeStart=0,float timeSpan=2,WaveMix paint={});
+               float timeStart=0,float timeSpan=2,WaveMix paint={},uint32_t strokeSeed=0);
     void clear();
 };
 std::vector<float> synthesize(const Spectrogram& image,ImportControl* control=nullptr);

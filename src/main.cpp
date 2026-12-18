@@ -78,6 +78,7 @@ struct PointerInput {
     Uint32 pendingNativePen=0,activeNativePen=0;
     bool spaceHeld=false,spaceDragged=false,panning=false,zooming=false;
     bool noteLocked=false,paintingEnabled=true;
+    uint32_t strokeSeed=0;
     float lockedRow=0;
     unsigned paintRevision=0;BrushPreview eraseProbe;
     std::optional<std::pair<double,double>> paintDamage;
@@ -127,6 +128,7 @@ struct PointerInput {
         float paintY=canvasY(area);
         if(!stroke) {
             if(!area.contains(x,paintY)) return;
+            strokeSeed=brush.randomPhase && !brush.erase?newPhaseSeed():0;
             if(!brush.erase) history.begin(image);
             lastX=x; lastY=paintY; lastPressure=pressure; stroke=true;
         }
@@ -144,7 +146,7 @@ struct PointerInput {
                 if(!eraseProbe.hasChanges()) continue;
                 history.begin(image);
             }
-            bool stamped=layer.stamp(px,py,area.w(),area.h(),brush.radius,brush.softness,brush.opacity(pressureAt),brush.erase,bottom,top,time.start,time.span(),brush.wave);
+            bool stamped=layer.stamp(px,py,area.w(),area.h(),brush.radius,brush.softness,brush.opacity(pressureAt),brush.erase,bottom,top,time.start,time.span(),brush.wave,strokeSeed);
             changed|=stamped;
             if(stamped) {
                 double low=layer.rowFrequency(std::floor(top-(py+brush.radius)/area.h()*(top-bottom))-1);
@@ -348,7 +350,7 @@ bool drawWavePicker(WaveMix& selected,Rect& picker,Rect& waveform) {
 void theme() {
     ImGui::StyleColorsDark();
     auto& s=ImGui::GetStyle();
-    s.WindowRounding=0;s.FrameRounding=5;s.GrabRounding=5;s.FramePadding={10,7};s.ItemSpacing={12,10};
+    s.DockingSeparatorSize=2;s.WindowRounding=0;s.FrameRounding=5;s.GrabRounding=5;s.FramePadding={10,7};s.ItemSpacing={12,10};
     s.Colors[ImGuiCol_WindowBg]={0.055f,0.073f,0.105f,1};
     s.Colors[ImGuiCol_FrameBg]={0.11f,0.15f,0.20f,1};
     s.Colors[ImGuiCol_Button]={0.13f,0.23f,0.28f,1};
@@ -411,7 +413,6 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     {
     Spectrogram image; AudioEngine audio;SpectrumView spectrumView;LayerIcons layerIcons(renderer);
     image.setSpectralMode(savedPreferences.spectrumMode);
-    if(savedPreferences.drawBrush.randomPhase) image.phaseSeed=newPhaseSeed();
     Brush drawBrush=savedPreferences.drawBrush,eraserBrush=savedPreferences.eraserBrush;
     bool eraseTool=eraserPerformance || savedPreferences.eraseTool,showSpectrogram=savedPreferences.showSpectrogram;
     bool selectTool=savedPreferences.selectTool && !eraserPerformance;
@@ -509,7 +510,6 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(index<0 || index>=image.layerCount() || image.layer(index).spectralMode==spectral) return;
         pointer.finish(audio,image);pointer.history.begin(image);
         image.layer(index).setSpectralMode(spectral);
-        if(spectral && !image.layer(index).phaseSeed) image.layer(index).phaseSeed=newPhaseSeed();
         pointer.view.setLinear(image.selected().spectralMode);
         if(pointer.history.commit(image)) audio.requestRender(image);
     };
@@ -557,7 +557,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         auto action=pendingAction;auto path=pendingOpenPath;
         pendingAction=DocumentAction::None;pendingOpenPath.clear();saveThenContinue=false;
         if(action==DocumentAction::New) {
-            pointer.finish(audio,image);bool spectrum=image.selected().spectralMode;image=Spectrogram{};image.setSpectralMode(spectrum);if(drawBrush.randomPhase) image.phaseSeed=newPhaseSeed();pointer.history=EditHistory{pointer.history.limit()};
+            pointer.finish(audio,image);bool spectrum=image.selected().spectralMode;image=Spectrogram{};image.setSpectralMode(spectrum);pointer.history=EditHistory{pointer.history.limit()};
             audio.installImport(std::vector<float>(Spectrogram::sampleCount,0));pointer.time.start=0;
             projectFile.clear();savedImage=image;status="New project.";
         } else if(action==DocumentAction::Open) {
@@ -1222,13 +1222,17 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(step==4) {verify(image.layerCount()==2 && image.selectedLayer==1 && image.selected().visible && !image.selected().muted,"Layer add must select a new independent paint grid");penTap(phaseControl,true);}
             if(step==6) penTap(phaseControl,false);
             if(step==8) {
-                verify(image.selected().phaseSeed!=0 && image.phaseSeed==0,"Phase checkbox must affect only the selected layer");smokeLayerSeed=image.selected().phaseSeed;
+                verify(drawBrush.randomPhase && image.selected().phaseSeeds.empty() && image.phaseSeed==0,"Phase checkbox must change only the brush, leaving existing layer audio unchanged");
                 SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
                 mouse(SDL_EVENT_MOUSE_MOTION,.45f);mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,.45f);
             }
             if(step==10) mouse(SDL_EVENT_MOUSE_MOTION,.65f);
             if(step==12) mouse(SDL_EVENT_MOUSE_BUTTON_UP,.65f);
             if(step==14) {
+                auto& phases=image.selected().phaseSeeds;
+                auto nonzero=std::find_if(phases.begin(),phases.end(),[](uint32_t seed) {return seed!=0;});
+                verify(nonzero!=phases.end(),"New randomized strokes must store their own phase");
+                if(nonzero!=phases.end()) smokeLayerSeed=*nonzero;
                 verify(image.energy==smokeLayerBefore->energy && *std::max_element(image.selected().energy.begin(),image.selected().energy.end())>0,
                        "Layered drawing must preserve the original paint");penTap(layerRemoveControl,true);
             }
@@ -1236,7 +1240,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(step==18) {
                 verify(image.layerCount()==1,"Layer removal must remove only the selected track");
                 SDL_Event key{};key.type=SDL_EVENT_KEY_DOWN;key.key.key=SDLK_Z;key.key.mod=SDL_KMOD_CTRL;dispatch(key);
-                verify(image.layerCount()==2 && image.selected().phaseSeed==smokeLayerSeed,"Undo must restore deleted layer paint and phase");
+                verify(image.layerCount()==2 && std::find(image.selected().phaseSeeds.begin(),image.selected().phaseSeeds.end(),smokeLayerSeed)!=image.selected().phaseSeeds.end() && drawBrush.randomPhase,"Undo must restore deleted stroke phases without changing the brush checkbox");
             }
             if(step==22) penTap(layerMuteControl,true);
             if(step==24) penTap(layerMuteControl,false);
@@ -1556,9 +1560,15 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 if(selectTool || eraseTool || !pointer.paintingEnabled || image!=*smokeBeforeVisibility) {SDL_Log("Rebound shortcut must activate Brush without editing paint");result=12;running=false;}
                 toolHotkeys=defaultToolHotkeys;
             }
+            auto phasePoint=ImVec2{(phaseControl.min.x+phaseControl.max.x)*.5f,(phaseControl.min.y+phaseControl.max.y)*.5f};
+            if(smokeDockStage==192) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,phasePoint);
+            if(smokeDockStage==194) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,phasePoint);
+            if(smokeDockStage==197 && (drawBrush.randomPhase || image!=*smokeBeforeVisibility || audio.samples()!=smokeVisibilityPcm || audio.requestedCount()!=smokeVisibilityRequests)) {
+                SDL_Log("Toggling phase must not change existing paint, PCM or render requests");result=12;running=false;
+            }
             // Move the grip to each outer edge, then float and redock it.
-            if(smokeDockStage>=192) {
-                int move=(smokeDockStage-192)/14,step=(smokeDockStage-192)%14;
+            if(smokeDockStage>=200) {
+                int move=(smokeDockStage-200)/14,step=(smokeDockStage-200)%14;
                 constexpr std::array edges={2,1,3,0,-1,0};
                 if(move<int(edges.size())) {
                     auto* viewport=ImGui::GetMainViewport();auto* tools=ImGui::FindWindowByName("Tools");
@@ -1822,15 +1832,9 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     soundDraw->AddRectFilled(waveformControl.min,waveformControl.max,IM_COL32(14,19,27,165),3);
                 }
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{ImGui::GetStyle().FramePadding.x,3});
-                bool randomPhase=image.selected().phaseSeed!=0;
-                if(ImGui::Checkbox(ImGui::GetContentRegionAvail().x>=180?"Randomize Phase":"Random Phase",&randomPhase)) {
-                    pointer.finish(audio,image);
-                    image.selected().phaseSeed=randomPhase?newPhaseSeed():0;
-                    audio.requestRender(image);
-                }
+                if(ImGui::Checkbox(ImGui::GetContentRegionAvail().x>=180?"Randomize Phase":"Random Phase",&drawBrush.randomPhase)) pointer.finish(audio,image);
                 phaseControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                drawBrush.randomPhase=image.selected().phaseSeed!=0;
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stable random phase for each pitch in the selected layer. Applies to its existing and future paint. Other layers keep their phases; waveform colors stay unchanged.");
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Give each new stroke its own stable random phases. Existing paint and audio stay unchanged. Applies in Notes and Spectrum modes.");
                 ImGui::PopStyleVar();
                 ImGui::EndDisabled();
                 ImGui::EndChild();
@@ -1928,7 +1932,6 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                         if(!exists) break;
                     }
                     layer.setSpectralMode(image.selected().spectralMode);layer.lengthSamples=image.mixedLength();
-                    if(drawBrush.randomPhase) layer.phaseSeed=newPhaseSeed();
                     image.layers.push_back(std::move(layer));image.selectedLayer=int(image.layers.size());
                     if(pointer.history.commit(image)) audio.requestRender(image);
                 }
@@ -1951,6 +1954,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::End();ImGui::PopStyleVar(2);
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{10,5});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{2,8});
         ImGui::Begin("Canvas",nullptr,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoScrollbar);
         ImGui::BeginDisabled(importJob.valid() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
         ImGui::TextColored({0.38f,0.89f,0.79f,1},"SPECTRAL SKETCHBOOK");
@@ -2027,7 +2031,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         ImGui::PopStyleVar(2);
         ImVec2 origin=ImGui::GetCursorScreenPos();
         const float gutter=124;
-        float w=std::max(200.0f,ImGui::GetContentRegionAvail().x-gutter-36);
+        float w=std::max(200.0f,ImGui::GetWindowPos().x+ImGui::GetWindowSize().x-origin.x-gutter-18);
         float transportRowHeight=ImGui::GetTextLineHeight()+8;
         float footerHeight=44+transportRowHeight+8+ImGui::GetFrameHeight();
         float h=std::max(180.0f,ImGui::GetContentRegionAvail().y-35-footerHeight);
@@ -2218,7 +2222,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             dl->AddTriangleFilled({scaleDivider-1,cursorY},{scaleDivider-7,cursorY-3},{scaleDivider-7,cursorY+3},ink);
             dl->PopClipRect();
         }
-        ImGui::SetCursorScreenPos({canvas.max.x+8,canvas.min.y});
+        ImGui::SetCursorScreenPos({canvas.max.x+2,canvas.min.y});
         float scroll=view.bottom;
         if(ImGui::VSliderFloat("##pitch-scroll",{16,h},&scroll,0,view.maxBottom(),"")) {
             pointer.finish(audio,image);view.bottom=scroll;
@@ -2335,7 +2339,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::GetIO().MouseDrawCursor=penUi.active() && !picker.busy();
             if(ImGui::GetIO().MouseDrawCursor) SDL_HideCursor();else SDL_ShowCursor();
         }
-        ImGui::EndDisabled();ImGui::End();ImGui::PopStyleVar();
+        ImGui::EndDisabled();ImGui::End();ImGui::PopStyleVar(2);
         panelDocking.finishFrame(dockspace);
         if(pendingDrawingMode && !ImGui::IsPopupOpen("Convert drawing mode?")) ImGui::OpenPopup("Convert drawing mode?");
         ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Always,{.5f,.5f});

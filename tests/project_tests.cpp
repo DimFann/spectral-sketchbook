@@ -33,6 +33,18 @@ int main() {
     auto actual=synthesize(extended),paint=synthesize(silent);
     for(size_t i=size_t(image.sourceEnd-image.sourceOffset);i<actual.size();++i)
         check(actual[i]==paint[i],"Project reload allowed deleted imported audio to return");
+    for(bool spectrum:{false,true}) {
+        Spectrogram phased;phased.setSpectralMode(spectrum);phased.lengthSamples=16000;
+        float top=float(phased.rowCount()-1),height=float(phased.rowCount());
+        float y=height*(1-float(phased.rowForHz(440))/top);
+        phased.stamp(40,y,400,height,2,0,.5f,false,0,top,0,2,{},12345);
+        phased.stamp(100,y,400,height,2,0,.5f,false,0,top,0,2,{},54321);
+        auto pcm=synthesize(phased);
+        check(saveProject(path,phased,error),"Saving per-stroke phase failed");auto reopened=loadProject(path);
+        check(reopened.image && *reopened.image==phased && synthesize(*reopened.image)==pcm,"Project must preserve exact stroke seeds and sound in both modes");
+        auto malformed=phased;malformed.phaseSeeds.pop_back();
+        check(!saveProject(path,malformed,error),"Malformed phase dimensions must reject saving");
+    }
     auto invalid=image;invalid.energy[0]=std::numeric_limits<float>::quiet_NaN();
     check(!saveProject(path,invalid,error) && !error.empty(),"Invalid samples should reject save");
     check(loadProject(path).image.has_value(),"Failed save damaged the previous project file");

@@ -2,12 +2,41 @@
 #include "CanvasRaster.h"
 #include "PitchViewport.h"
 #include "SpectralImport.h"
+#include "EditHistory.h"
 #include <iostream>
 #include <cstdlib>
 #include <numbers>
 using namespace drawdaw;
 void check(bool ok,const char* message) {if(!ok) {std::cerr<<message<<'\n';std::exit(1);}}
 int main() {
+    for(bool spectrum:{false,true}) {
+        Spectrogram strokes;strokes.setSpectralMode(spectrum);strokes.lengthSamples=48000;
+        SynthesisCache cache;
+        float top=float(strokes.rowCount()-1),height=float(strokes.rowCount());
+        float y=height*(1-float(strokes.rowForHz(440))/top);
+        auto stamp=[&](float x,uint32_t seed,WaveMix wave=WaveMix{0,.5f,.5f}) {return strokes.stamp(x,y,400,height,2,0,.5f,false,0,top,0,2,wave,seed);};
+        stamp(40,0);auto aligned=synthesize(strokes);cache.render(strokes);
+        EditHistory history;history.begin(strokes);stamp(140,12345);history.commit(strokes);
+        auto randomized=synthesize(strokes);
+        check(!strokes.phaseSeeds.empty(),"A randomized stroke must persist its own phase seeds");
+        for(int i=0;i<16000;++i) check(std::abs(randomized[i]-aligned[i])<.0000001f,"A later random stroke must preserve earlier audio");
+        auto verify=[&] {
+            auto actual=cache.render(strokes),expected=synthesize(strokes);
+            for(size_t i=0;i<expected.size();++i) check(std::abs(actual[i]-expected[i])<.000003f,"Per-stroke cached audio must match full synthesis");
+        };
+        verify();auto before=strokes;
+        check(!stamp(140,12345) && strokes==before,"Repeated stamps in one stroke must keep phase stable");
+        check(stamp(140,67890),"A different stroke phase must count as an audio edit even at unchanged magnitude");verify();
+        check(history.undo(strokes) && strokes.phaseSeeds.empty(),"Undo must restore the previous stroke phase data");verify();
+        check(history.redo(strokes),"Redo must restore a randomized stroke");verify();
+        auto randomizedSeeds=strokes.phaseSeeds;
+        stamp(190,0);verify();
+        int oldColumn=int(140.0f/400*2*Spectrogram::columnsPerSecond);
+        int row=int(std::round(strokes.rowForHz(440)));
+        check(strokes.seedAt(oldColumn,row)==randomizedSeeds[size_t(row)*strokes.width+oldColumn],"Turning randomization off for a later stroke must preserve earlier seeds");
+        strokes.truncateAfter(42000);verify();strokes.truncateBefore(1500);verify();
+        strokes.setSpectralMode(!spectrum);verify();
+    }
     Spectrogram image;SynthesisCache audio;
     auto verifyAudio=[&](const char* message) {
         auto actual=audio.render(image),expected=synthesize(image);
