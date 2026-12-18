@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -21,7 +22,7 @@ struct MusicalGrid {
         std::vector<Line> result;
         if(span<=0 || pixels<=0) return result;
         double step=beatSeconds()/4;
-        auto first=static_cast<long long>(std::ceil(start/step-1e-7));
+        auto first=std::max(0LL,static_cast<long long>(std::ceil(start/step-1e-7)));
         auto last=static_cast<long long>(std::floor((start+span)/step+1e-7));
         int barTicks=meters[meter].numerator*4;
         for(auto tick=first;tick<=last;++tick) {

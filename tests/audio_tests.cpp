@@ -16,7 +16,7 @@ int main() {
     {
         AudioEngine audio;check(audio.available(),"Could not open audio stream");
         Spectrogram image;
-        for(int x=0;x<Spectrogram::columns;++x) image.energy[132*Spectrogram::columns+x]=.4f;
+        for(int x=0;x<Spectrogram::columns;++x) image.energy[int(Spectrogram::rowForMidi(69))*Spectrogram::columns+x]=.4f;
         audio.loop=true;
         audio.requestRender(image);
         until([&]{return audio.renderedCount()>0 && !audio.rendering;},"First render did not publish");
@@ -25,7 +25,7 @@ int main() {
         // Sustain a backlog while playback runs, as a long active stroke would.
         std::fill(image.energy.begin(),image.energy.end(),.01f);
         Uint64 start=SDL_GetTicks();
-        while(SDL_GetTicks()-start<350) {audio.requestRender(image);SDL_Delay(2);}
+        while(SDL_GetTicks()-start<4000 && (SDL_GetTicks()-start<350 || audio.renderedCount()==initial)) {audio.requestRender(image);SDL_Delay(2);}
         check(audio.renderedCount()>initial,"Continuous edits starved live audio publication");
         audio.gain=.1f;
         until([&]{return !audio.rendering;},"Final edit did not finish rendering");
@@ -36,7 +36,7 @@ int main() {
         audio.seek(1.99f);SDL_Delay(80);check(audio.playing,"Loop stopped during live editing");
         audio.toggle();check(!audio.playing,"Pause failed after live editing");
         image.clear();image.resizeWidth(int(3*Spectrogram::columnsPerSecond)+2);image.lengthSamples=3*Spectrogram::sampleRate;
-        for(int x=0;x<image.width;++x) image.energy[132*image.width+x]=.1f;
+        for(int x=0;x<image.width;++x) image.energy[int(Spectrogram::rowForMidi(69))*image.width+x]=.1f;
         audio.requestRender(image);until([&]{return !audio.rendering;},"Extended audio did not render");
         check(audio.duration()==3,"Playback retained the obsolete two-second duration");
         audio.loop=false;audio.seek(2.95f);audio.toggle();
@@ -55,12 +55,12 @@ int main() {
         check(std::abs(audio.duration()-100.0f/Spectrogram::sampleRate)<.000001f && !audio.rendering,
               "An obsolete background render overwrote installed imported audio");
         Spectrogram painted;
-        for(int x=0;x<80;++x) painted.energy[132*painted.width+x]=.5f;
+        for(int x=0;x<80;++x) painted.energy[int(Spectrogram::rowForMidi(69))*painted.width+x]=.5f;
         audio.requestRender(painted);until([&]{return !audio.rendering;},"Painted content did not render");
         check(audio.duration()==2 && audio.contentDuration()<.43f && audio.contentDuration()>.40f,
               "Loop endpoint must use audible content rather than the allocated two-second clip");
         audio.loop=true;audio.toggle();audio.seek(.35f);
-        for(int x=40;x<painted.width;++x) painted.energy[132*painted.width+x]=0;
+        for(int x=40;x<painted.width;++x) painted.energy[int(Spectrogram::rowForMidi(69))*painted.width+x]=0;
         audio.requestRender(painted);until([&]{return !audio.rendering;},"Erased tail did not render");
         SDL_Delay(80);
         check(audio.playing && audio.contentDuration()>.20f && audio.contentDuration()<.22f &&

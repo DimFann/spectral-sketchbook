@@ -109,7 +109,8 @@ ImportResult importAudio(const std::string& path,std::shared_ptr<ImportControl> 
             if(!SDL_FlushAudioStream(conversion.get())) throw std::runtime_error(SDL_GetError());drain();
         } else {
             control->phase=ImportPhase::Decoding;
-            const char* args[]={"ffmpeg","-nostdin","-v","error","-i",path.c_str(),"-f","f32le","-ar","44100","-ac","1","pipe:1",nullptr};
+            std::string sampleRate=std::to_string(Spectrogram::sampleRate);
+            const char* args[]={"ffmpeg","-nostdin","-v","error","-i",path.c_str(),"-f","f32le","-ar",sampleRate.c_str(),"-ac","1","pipe:1",nullptr};
             ProcessOwner decoder{SDL_CreateProcess(args,true)};
             if(!decoder.process) return {{},"MP3 import requires FFmpeg on PATH."};
             SDL_IOStream* output=SDL_GetProcessOutput(decoder.process);

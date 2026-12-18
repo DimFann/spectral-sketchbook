@@ -15,7 +15,7 @@
 namespace drawdaw {
 namespace {
 constexpr std::array<char,8> magic{'S','S','K','P','R','O','J','\0'};
-constexpr uint32_t version=2;
+constexpr uint32_t version=3;
 void validateColor(const Spectrogram& image) {
     if(image.timbre.empty()) return;
     if(image.timbre.size()!=image.energy.size()) throw std::runtime_error("Invalid project color dimensions.");
@@ -102,7 +102,7 @@ ProjectResult loadProject(const std::filesystem::path& path,ImportControl* contr
         std::array<char,8> signature{};in.read(signature.data(),signature.size());
         if(signature!=magic) throw std::runtime_error("This file is not a Spectral Sketchbook project.");
         uint32_t format=u32(in);
-        if(format!=1 && format!=version) throw std::runtime_error("This project uses an unsupported format version.");
+        if(format!=version) throw std::runtime_error("Unsupported project version. This build requires version 3 projects (48 kHz, 1 Hz to Nyquist).");
         if(u32(in)!=Spectrogram::sampleRate || u32(in)!=Spectrogram::rows) throw std::runtime_error("Unsupported project sample rate or pitch layout.");
         uint32_t width=u32(in),length=u32(in),flags=u32(in),offset=u32(in),end=u32(in),sourceCount=u32(in),referenceWidth=u32(in);
         constexpr auto max=uint32_t(std::numeric_limits<int>::max());

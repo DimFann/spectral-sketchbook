@@ -66,7 +66,7 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="loop") boolean(value,p.loop);
         else if(key=="pitch_bottom") number(value,p.pitchBottom,0,Spectrogram::rows-1);
         else if(key=="pitch_zoom") number(value,p.pitchZoom,PitchViewport::minZoom,PitchViewport::maxZoom);
-        else if(key=="time_start") number(value,p.timeStart,0,TimeViewport::maxStart);
+        else if(key=="time_start") number(value,p.timeStart,TimeViewport::minStart,TimeViewport::maxStart);
         else if(key=="time_zoom") number(value,p.timeZoom,TimeViewport::minZoom,TimeViewport::maxZoom);
         else if(key=="tempo") number(value,p.tempo,MusicalGrid::minTempo,MusicalGrid::maxTempo);
         else if(key=="meter") integer(value,p.meter,0,int(MusicalGrid::meters.size())-1);

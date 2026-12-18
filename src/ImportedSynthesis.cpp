@@ -37,8 +37,8 @@ std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,I
     for(int i=0;i<n;++i) window[i]=.5f-.5f*std::cos(2*std::numbers::pi_v<float>*i/(n-1));
     for(int bin=1;bin<=n/2;++bin) {
         float hz=float(bin)*Spectrogram::sampleRate/n;
-        if(hz>=float(Spectrogram::frequency(0)) && hz<=20000)
-            pitch[bin]=4*(69+12*std::log2(hz/440)-Spectrogram::lowMidi);
+        if(hz>=Spectrogram::minFrequency && hz<=Spectrogram::maxFrequency)
+            pitch[bin]=float(Spectrogram::rowForFrequency(hz));
     }
     for(int center=0;center<count+n/2;center+=hop) {
         if(control) {control->checkpoint();control->report(.85f+.09f*float(center)/std::max(1,count+n/2));}

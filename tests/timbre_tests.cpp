@@ -22,7 +22,7 @@ double harmonic(const std::vector<float>& samples,double hz) {
     }
     return std::hypot(sine,cosine);
 }
-Spectrogram tone(WaveMix wave,int row=132) {
+Spectrogram tone(WaveMix wave,int row=int(Spectrogram::rowForMidi(69))) {
     Spectrogram image;
     for(int x=0;x<image.width;++x) image.energy[size_t(row)*image.width+x]=.5f;
     if(wave.r>0 || wave.g>0) {
@@ -121,7 +121,7 @@ int main() {
           "Green square must have odd harmonics without even harmonics");
     double triangleThird=harmonic(triangle,1320)/harmonic(triangle,fundamental);
     check(triangleThird>.10 && triangleThird<.12,"Cyan triangle must have a 1/9 third harmonic, rather than a sine/square crossfade");
-    int highRow=336;double high=Spectrogram::frequency(highRow);
+    int highRow=int(Spectrogram::rowForMidi(120));double high=Spectrogram::frequency(highRow);
     auto highSquare=synthesize(tone(green,highRow));
     check(harmonic(highSquare,Spectrogram::sampleRate-3*high)<harmonic(highSquare,high)*.002,
           "High square tones must omit upper harmonics that would fold below Nyquist");
@@ -140,7 +140,7 @@ int main() {
     auto legacy=tone(blue);check(saveProject(path,legacy,error),"Saving legacy-compatible fixture failed");
     {std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);file.seekp(8);char version[4]{1,0,0,0};file.write(version,4);}
     loaded=loadProject(path);
-    check(loaded.image && *loaded.image==legacy && synthesize(*loaded.image)==sine,"Version 1 projects must retain their original sine synthesis");
+    check(!loaded.image && !loaded.error.empty(),"Legacy projects must be rejected rather than played with the new pitch/sample layout");
 
     std::vector<float> pcm(22050);
     for(size_t i=0;i<pcm.size();++i) pcm[i]=float(.02*std::sin(2*std::numbers::pi*440*i/Spectrogram::sampleRate));
@@ -153,5 +153,5 @@ int main() {
     imported.truncateBefore(777);
     check(saveProject(path,imported,error),"Fractional head trims across painted/erased imports must retain valid color densities");
     std::filesystem::remove(path);std::filesystem::remove(directory);
-    std::cout<<"Timbre checks passed: RGB mapping, idempotent blending, amplitude, preview, erase, history, trims, harmonics, aliasing, project v2/v1, and imports.\n";
+    std::cout<<"Timbre checks passed: RGB mapping, idempotent blending, amplitude, preview, erase, history, trims, harmonics, aliasing, project v3 and legacy rejection, and imports.\n";
 }

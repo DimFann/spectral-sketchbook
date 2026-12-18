@@ -1,5 +1,6 @@
 #pragma once
 #include "WaveMix.h"
+#include "Spectrogram.h"
 #include <array>
 #include <numbers>
 
@@ -36,7 +37,7 @@ class WaveOscillator {
     }
 public:
     static const WaveOscillator& instance() {static const WaveOscillator bank;return bank;}
-    static int levelFor(double frequency,double sampleRate=44100) {
+    static int levelFor(double frequency,double sampleRate=Spectrogram::sampleRate) {
         int level=0;
         while(level+1<levels && (1<<(level+1))*frequency<sampleRate*.5) ++level;
         return level;

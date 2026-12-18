@@ -3,10 +3,11 @@
 #include <algorithm>
 
 namespace drawdaw {
-// The initial six-octave viewport preserves C2-C8 at its existing scale.
+// The default viewport shows the complete 1 Hz to Nyquist range.
 struct PitchViewport {
-    static constexpr float defaultSpan=288;
+    static constexpr float defaultSpan=Spectrogram::rows-1;
     static constexpr float minZoom=defaultSpan/(Spectrogram::rows-1),maxZoom=8;
+    static constexpr float initialZoom=3,initialBottom=(defaultSpan-defaultSpan/initialZoom)*.5f;
     float bottom=0,zoom=1;
     float span() const {return std::min(float(Spectrogram::rows-1),defaultSpan/zoom);}
     float maxBottom() const {return Spectrogram::rows-1-span();}

@@ -13,10 +13,11 @@ int main() {
     auto path=directory/std::filesystem::path(u8"preferences-\u00e9.ini");
     check(Preferences::load(path)==Preferences{},"Missing preferences must use defaults");
     Preferences prefs;
+    check(prefs.pitchZoom==3 && prefs.timeZoom==.87f,"New sessions must use 3x canvas zoom and 0.87x horizontal scale");
     prefs.drawBrush.radius=31.75f;prefs.drawBrush.softness=.1357f;prefs.drawBrush.pressureOpacity=false;
     prefs.eraserBrush.radius=57;prefs.eraserBrush.softness=.978f;prefs.eraserBrush.pressureOpacity=true;
     prefs.eraseTool=true;prefs.volume=.12345678f;prefs.loop=true;prefs.pitchBottom=73.2f;
-    prefs.timeZoom=2.75f;prefs.timeStart=1.2f;prefs.pitchZoom=3.25f;prefs.pitchBottom=280;
+    prefs.timeZoom=2.75f;prefs.timeStart=-1.2f;prefs.pitchZoom=3.25f;prefs.pitchBottom=280;
     prefs.tempo=123.5f;prefs.meter=6;
     prefs.drawBrush.wave={.25f,.25f,.5f};
     prefs.windowWidth=1600;prefs.windowHeight=1000;prefs.windowX=-1500;prefs.windowY=100;
@@ -36,12 +37,12 @@ int main() {
     check(safe.drawBrush.softness==.65f && safe.eraserBrush.softness==.65f,"Nonfinite values must use defaults");
     check(safe.volume==1 && !safe.loop && !safe.drawBrush.pressureOpacity,"Invalid values must not prevent valid preferences loading");
     check(safe.tempo==90 && safe.meter==2,"Missing musical grid settings must default to 4/4 at 90 BPM");
-    check(safe.pitchBottom==PitchViewport{}.maxBottom() && safe.windowWidth==1024 && safe.windowHeight==720,"View and window ranges must clamp");
+    check(safe.pitchBottom==(Spectrogram::rows-1)-(Spectrogram::rows-1)/PitchViewport::initialZoom && safe.windowWidth==1024 && safe.windowHeight==720,"View and window ranges must clamp");
     {std::ofstream out(path);out<<"pitch_bottom=9999\npitch_zoom=2\n";}
     auto zoomed=Preferences::load(path);
-    check(zoomed.pitchZoom==2 && zoomed.pitchBottom==253,"Pitch bounds must use the saved zoom regardless of key order");
+    check(zoomed.pitchZoom==2 && zoomed.pitchBottom==(Spectrogram::rows-1)/2.0f,"Pitch bounds must use the saved zoom regardless of key order");
     {std::ofstream out(path);out<<"pitch_zoom=nan\n";}
-    check(Preferences::load(path).pitchZoom==1,"Invalid pitch zoom must use the default");
+    check(Preferences::load(path).pitchZoom==PitchViewport::initialZoom,"Invalid pitch zoom must use the default");
     {std::ofstream out(path);out<<"tempo=9999\nmeter=-4\n";}
     auto timing=Preferences::load(path);
     check(timing.tempo==300 && timing.meter==0,"Musical grid preferences must clamp to supported values");

@@ -34,7 +34,7 @@ int main() {
     check(!compressed.empty(),"Compressed grids must retain bars");
     for(auto line:compressed) check(line.weight==MusicalGrid::Weight::Bar,"Compressed grids must hide crowded beats and subdivisions");
     TimeViewport view;view.pan(-200,400);check(view.start==1,"Drag left must reveal later time");
-    view.scroll(-100);check(view.start==0,"Time view must stop at zero");
+    view.scroll(-100);check(view.start==-99,"Time view must pan freely before zero");
     check(view.zoom==1 && view.span()==2,"Default horizontal scale must remain two seconds at 1x");
     view.start=10;view.setZoom(2);
     check(view.span()==1 && view.timeAt(.5f)==11,"Right-side zoom must spread time while preserving view center");
@@ -44,7 +44,22 @@ int main() {
     float anchor=view.timeAt(.23f);view.setZoom(2,.23f);
     check(std::abs(view.timeAt(.23f)-anchor)<.00001f,"Gesture zoom must preserve time under the pointer");
     view.setZoom(100);check(view.zoom==8,"Horizontal zoom must clamp at 8x");
-    view.start=0;view.setZoom(.01f);check(view.zoom==.125f && view.start==0,"Zooming out at the timeline start must not reveal negative time");
+    view.start=0;view.setZoom(.01f);check(view.zoom==.125f && view.start<0,"Zooming out must allow negative time");
+    for(float playheadX:{0.0f,.3f,1.0f}) {
+        view={-1,1};float playhead=view.timeAt(playheadX);
+        for(float zoom:{.125f,.87f,3.0f,8.0f}) {
+            view.zoomAtPlayhead(zoom,playhead);
+            check(std::abs(view.normalizedX(playhead)-playheadX)<1e-5,"Horizontal zoom must keep the playhead at its screen position, including zero and negative views");
+        }
+    }
+    view={10,1};view.zoomAtPlayhead(.87f,0);
+    check(std::abs(view.timeAt(.5f))<1e-6,"Offscreen playheads must return to the center on zoom");
+    for(auto line:grid.lines(-2,4,800)) check(line.seconds>=0 && line.bar>=1,"Pre-track space must not invent negative bars");
+    Spectrogram negative,blank;
+    negative.stamp(50,144,400,288,12,0,1,false,0,288,-2,2);
+    check(negative==blank,"Drawing wholly before zero must not edit or extend a clip");
+    negative.stamp(200,144,400,288,12,0,1,false,0,288,-1,2);
+    check(negative.at(0,144)==1,"Panning must allow painting exactly at time zero inside the canvas");
     Spectrogram image;image.energy[132*image.width+10]=.5f;
     EditHistory history;history.begin(image);
     image.stamp(192,156,383,288,12,.5f,1,false,0,288,4,2);
@@ -53,10 +68,10 @@ int main() {
     history.commit(image);auto extended=image;
     auto pcm=synthesize(image);check(pcm.size()==size_t(image.lengthSamples),"Playback must include the extended clip's last sample");
     history.begin(image);image.truncateAfter(4*Spectrogram::sampleRate);history.commit(image);
-    check(image.lengthSamples==176400 && image.sample(5*Spectrogram::columnsPerSecond,132)==0,"Truncate after must delete the tail");
+    check(image.lengthSamples==(4*Spectrogram::sampleRate) && image.sample(5*Spectrogram::columnsPerSecond,132)==0,"Truncate after must delete the tail");
     check(history.undo(image) && image==extended,"Undo truncate must restore duration and all data");
     history.begin(image);image.truncateBefore(4*Spectrogram::sampleRate);history.commit(image);
-    check(image.lengthSamples==extended.lengthSamples-176400,"Truncate before must shorten by the exact sample count");
+    check(image.lengthSamples==extended.lengthSamples-(4*Spectrogram::sampleRate),"Truncate before must shorten by the exact sample count");
     check(image.sample(Spectrogram::columnsPerSecond,132)>.4f,"Truncate before must shift retained material to zero");
     check(history.undo(image) && image==extended,"Undo head trim must restore the complete clip");
     check(history.undo(image) && image.width==Spectrogram::columns,"Undo growth must restore original dimensions");
@@ -79,12 +94,12 @@ int main() {
               "Reserved columns must preserve the same painted energy and color");
     check(synthesize(batched)==synthesize(exact),"Reserved columns must not change rendered audio");
     std::vector<float> source(22050);
-    for(size_t i=0;i<source.size();++i) source[i]=.02f*std::sin(2*std::numbers::pi*440*i/44100);
+    for(size_t i=0;i<source.size();++i) source[i]=.02f*std::sin(2*std::numbers::pi*440*i/Spectrogram::sampleRate);
     auto imported=analyzeAudio(source);check(imported.lengthSamples==int(source.size()),"Import analysis must preserve the exact sample count");
     float strongest=0;int pitch=0;
     for(int row=0;row<Spectrogram::rows;++row) {
         float energy=imported.at(imported.width/2,row);if(energy>strongest) {strongest=energy;pitch=row;}
     }
-    check(std::abs(pitch-132)<=2 && strongest>.05f,"Imported A4 must appear near the labeled A4 row");
+    check(std::abs(pitch-Spectrogram::rowForMidi(69))<=2 && strongest>.05f,"Imported A4 must appear near the labeled A4 row");
     std::cout<<"Timeline checks passed: growth, retained samples, trims, undo/redo, empty clips, import pitch/duration.\n";
 }

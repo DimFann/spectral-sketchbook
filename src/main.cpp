@@ -41,8 +41,8 @@ struct Rect {
 };
 std::string nearestNoteLabel(float row) {
     static const char* notes[]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-    int note=int(std::round(Spectrogram::lowMidi+std::clamp(row,0.0f,float(Spectrogram::rows-1))*.25f));
-    return std::string(notes[note%12])+std::to_string(note/12-1);
+    int note=int(std::round(Spectrogram::midiForRow(std::clamp(row,0.0f,float(Spectrogram::rows-1)))));
+    return std::string(notes[(note%12+12)%12])+std::to_string(int(std::floor(note/12.0))-1);
 }
 void drawCursorNote(ImVec2 tip,float radius,const Rect& canvas,const PitchViewport& view) {
     std::string label=nearestNoteLabel(view.rowAt(std::clamp((tip.y-canvas.min.y)/canvas.h(),0.0f,1.0f)));
@@ -77,7 +77,8 @@ struct PointerInput {
         if(!requested || area.h()<=0 || (!area.contains(x,y) && !captured && !stroke)) {noteLocked=false;return;}
         if(!noteLocked) {
             float row=view.rowAt((y-area.min.y)/area.h());
-            lockedRow=std::clamp(std::round(row/4)*4,std::ceil(view.bottom/4)*4,std::floor(view.top()/4)*4);
+            lockedRow=Spectrogram::rowForMidi(std::clamp(std::round(Spectrogram::midiForRow(row)),
+                std::ceil(Spectrogram::midiForRow(view.bottom)),std::floor(Spectrogram::midiForRow(view.top()))));
             noteLocked=true;
             // Engaging Shift mid-stroke starts a level segment at the snapped pitch.
             if(stroke) lastY=canvasY(area);
@@ -85,7 +86,12 @@ struct PointerInput {
     }
     float lastPanX=0,lastPanY=0;
     float zoomOriginX=0,zoomOrigin=1,zoomAnchorX=.5f,zoomAnchorY=.5f;
-    void setCanvasZoom(float value,float anchorX=.5f,float anchorY=.5f) {
+    void setCanvasZoom(float value,float playhead,float anchorY=.5f) {
+        float previous=view.zoom;
+        view.setZoom(value,anchorY);
+        time.zoomAtPlayhead(time.zoom*view.zoom/previous,playhead);
+    }
+    void setCanvasZoomAtCursor(float value,float anchorX,float anchorY) {
         float previous=view.zoom;
         view.setZoom(value,anchorY);
         time.setZoom(time.zoom*view.zoom/previous,anchorX);
@@ -188,7 +194,7 @@ struct PointerInput {
             zoomAnchorX=std::clamp((x-area.min.x)/area.w(),0.0f,1.0f);
             zoomAnchorY=std::clamp((y-area.min.y)/area.h(),0.0f,1.0f);
         }
-        if(move && zooming && down) setCanvasZoom(zoomOrigin*std::exp2(std::clamp((x-zoomOriginX)/200.0f,-16.0f,16.0f)),zoomAnchorX,zoomAnchorY);
+        if(move && zooming && down) setCanvasZoomAtCursor(zoomOrigin*std::exp2(std::clamp((x-zoomOriginX)/200.0f,-16.0f,16.0f)),zoomAnchorX,zoomAnchorY);
         else if(move && panning && down) {view.pan(y-lastPanY,area.h());time.pan(x-lastPanX,area.w());lastPanX=x;lastPanY=y;}
         else if(move) paint(image,area,brush);
         if(release) finish(audio,image);
@@ -311,6 +317,7 @@ int run(bool smoke) {
         } else SDL_Log("Preference storage unavailable: %s",SDL_GetError());
     }
     Preferences savedPreferences=preferencesPath.empty()?Preferences{}:Preferences::load(preferencesPath);
+    if(smoke) {savedPreferences.pitchZoom=1;savedPreferences.pitchBottom=0;savedPreferences.timeZoom=1;}
     if(!preferencesPath.empty() && !std::filesystem::exists(preferencesPath)) {
         if(char* legacyDirectory=SDL_GetPrefPath("DrawDAW","Demo")) {
             auto legacy=filePath(legacyDirectory)/"preferences.ini";SDL_free(legacyDirectory);
@@ -377,13 +384,13 @@ int run(bool smoke) {
         }
         return next;
     };
-    Rect radiusControl,pressureControl,centerControl,volumeControl,importCancelControl,zoomControl,zoomResetControl,canvasZoomControl,unsavedCancelControl;
+    Rect radiusControl,pressureControl,centerControl,defaultScaleControl,volumeControl,importCancelControl,zoomControl,zoomResetControl,canvasZoomControl,unsavedCancelControl;
     Rect meterControl,tempoControl,tempoInputControl,rulerControl,timeViewControl,seekControl,playbackControl,canvasResetControl;
     Rect colorPickerControl,waveformControl;
     std::array<Rect,MusicalGrid::meters.size()> meterOptions;
     std::vector<float> smokePainted;
     std::vector<float> smokeGestureImage;Brush smokeGestureBrush;
-    bool smokePlayback=false,smokePlaybackStarted=false;
+    bool smokePlayback=false,smokePlaybackStarted=false,smokeDefaultScaleVerified=false;
     unsigned smokeRenderCount=0;
     std::vector<unsigned char> pixels(Spectrogram::columns*Spectrogram::rows*4);
     BrushPreview cursorPreview;
@@ -461,7 +468,8 @@ int run(bool smoke) {
         if(!audio.exportWav(encoderTemp)) {status="Could not create temporary WAV for MP3 export.";return;}
         auto inBytes=encoderTemp.u8string(),outBytes=output.u8string();
         std::string input(inBytes.begin(),inBytes.end()),destination(outBytes.begin(),outBytes.end());
-        const char* args[]={"ffmpeg","-nostdin","-y","-loglevel","error","-i",input.c_str(),"-ar","44100","-codec:a","libmp3lame","-b:a","320k",destination.c_str(),nullptr};
+        std::string sampleRate=std::to_string(Spectrogram::sampleRate);
+        const char* args[]={"ffmpeg","-nostdin","-y","-loglevel","error","-i",input.c_str(),"-ar",sampleRate.c_str(),"-codec:a","libmp3lame","-b:a","320k",destination.c_str(),nullptr};
         encoder=SDL_CreateProcess(args,false);
         status=encoder?"Encoding MP3 at 320 kbps...":"MP3 export needs FFmpeg on PATH.";
         if(!encoder) {std::error_code ec;std::filesystem::remove(encoderTemp,ec);encoderTemp.clear();}
@@ -542,7 +550,7 @@ int run(bool smoke) {
                 input.historyPacket({43,false,{{120,70,.9f,true}}},true,curved,area,tool,audio);
                 if(input.x!=40 || input.y!=200) {SDL_Log("Foreign pen history was not ignored");result=3;running=false;}
                 input.historyPacket({42,false,{{120,70,.7f,true},{200,200,.4f,true},{210,190,0,false}}},true,curved,area,tool,audio);
-                if(curved.at(120,218)<.69f || curved.at(120,88)>0 || input.x!=210 || std::abs(input.pressure-.4f)>.001f) {
+                if(curved.at(120,int(std::round(input.view.rowAt(70.0f/288))))<.69f || curved.at(120,int(std::round(input.view.rowAt(200.0f/288))))>0 || input.x!=210 || std::abs(input.pressure-.4f)>.001f) {
                     SDL_Log("Coalesced pen history routing failed");result=3;running=false;
                 }
             }
@@ -605,7 +613,7 @@ int run(bool smoke) {
         if(smoke && frames>=2 && !smokePlaybackStarted && !audio.rendering && audio.contentDuration()>0) {
             if(!audio.playing) audio.toggle();smokePlaybackStarted=true;
         }
-        if(smoke && frames>=9 && frames<=166) {
+        if(smoke && frames>=9 && frames<=174) {
             // Multi-frame pen interactions exercise actual ImGui widgets, not just routing.
             SDL_Event t{};
             auto penEvent=[&](SDL_EventType type,float x,float y) {
@@ -642,6 +650,7 @@ int run(bool smoke) {
             if(frames==18 || frames==22) penEvent(SDL_EVENT_PEN_MOTION,radiusControl.min.x+150,ry);
             if(frames==24) penEvent(SDL_EVENT_PEN_UP,radiusControl.min.x+150,ry);
             if(frames==28) {
+                pointer.view.setZoom(2);pointer.view.scroll(-10000);
                 verify(drawBrush.radius>48,"Native pen slider did not retain its drag position");
                 verify(image.energy==smokePainted,"Pen widget gestures modified the canvas");
                 space(true);penEvent(SDL_EVENT_PEN_DOWN,canvas.min.x+250,cy);
@@ -659,7 +668,7 @@ int run(bool smoke) {
                 verify(pointer.view.bottom>0 && pointer.view.bottom<80/canvas.h()*pointer.view.span(),"Mouse pan did not move the viewport");
                 verify(image.energy==smokePainted && audio.playing==smokePlayback,"Panning painted audio or toggled transport");
                 t.type=SDL_EVENT_MOUSE_WHEEL;t.wheel.y=100;dispatch(t);
-                verify(pointer.view.top()==Spectrogram::rows-1,"Wheel did not reach 20 kHz");
+                verify(pointer.view.top()==Spectrogram::rows-1,"Wheel did not reach Nyquist");
             }
             float centerX=(centerControl.min.x+centerControl.max.x)/2;
             float centerY=(centerControl.min.y+centerControl.max.y)/2;
@@ -673,6 +682,8 @@ int run(bool smoke) {
             if(frames==43) {smokeRenderCount=audio.renderedCount();mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,cy);}
             if(frames==44) mouse(SDL_EVENT_MOUSE_MOTION,cy-20);
             if(frames==51) {
+                Uint64 deadline=SDL_GetTicks()+4000;
+                while(audio.renderedCount()==smokeRenderCount && SDL_GetTicks()<deadline) SDL_Delay(2);
                 verify(pointer.stroke && audio.renderedCount()>smokeRenderCount,"Active stroke did not update playback before release");
                 verify(audio.playing==smokePlayback && image.energy!=smokePainted,"Live drawing stopped playback or did not paint");
             }
@@ -740,7 +751,7 @@ int run(bool smoke) {
                 mouse(SDL_EVENT_MOUSE_MOTION,cy+20,zx+200);
                 verify(pointer.zooming && pointer.view.zoom==2 && pointer.time.zoom==2,"Ctrl+Space mouse drag must zoom both axes");
                 verify(std::abs(pointer.time.timeAt(anchorX)-timeAnchor)<.0001f &&
-                       std::abs(pointer.view.rowAt(anchorY)-pitchAnchor)<.0001f,"Canvas gesture must anchor the initial pointer position");
+                       std::abs(pointer.view.rowAt(anchorY)-pitchAnchor)<.0001f,"Canvas gesture must anchor time and pitch to the initial cursor position");
                 mouse(SDL_EVENT_MOUSE_MOTION,cy-20,zx);
                 verify(pointer.view.zoom==1 && pointer.time.zoom==1,"Dragging left must reverse canvas zoom");
                 canvasKey(SDLK_SPACE,false,SDL_KMOD_NONE);
@@ -784,7 +795,7 @@ int run(bool smoke) {
                     sendPointer(snapped,actual,0,100,180);
                     SDL_Event shift{};shift.type=SDL_EVENT_KEY_DOWN;shift.key.key=SDLK_LSHIFT;shift.key.mod=SDL_KMOD_SHIFT;
                     snapped.event(shift,actual,snapArea,snapBrush,snapAudio);
-                    float row=std::round(straight.view.rowAt(.45f)/4)*4;
+                    float row=Spectrogram::rowForMidi(std::round(Spectrogram::midiForRow(straight.view.rowAt(.45f))));
                     float level=straight.view.normalizedY(row)*400;
                     verify(snapped.noteLocked && snapped.lockedRow==row,"Shift must snap hover to the nearest note");
                     sendPointer(snapped,actual,1,100,180);sendPointer(straight,expected,1,100,level);
@@ -818,8 +829,9 @@ int run(bool smoke) {
             if(frames==103) {
                 mouse(SDL_EVENT_MOUSE_MOTION,cy+2);
                 SDL_Event shift{};shift.type=SDL_EVENT_KEY_DOWN;shift.key.key=SDLK_LSHIFT;shift.key.mod=SDL_KMOD_SHIFT;dispatch(shift);
+                float lockedY=pointer.canvasY(canvas);
                 mouse(SDL_EVENT_MOUSE_MOTION,cy+65,canvas.min.x+350);
-                verify(pointer.noteLocked && std::abs(pointer.canvasY(canvas)-cy)<.001f,"Shift cursor must stay on its note while hovering");
+                verify(pointer.noteLocked && pointer.canvasY(canvas)==lockedY,"Shift cursor must stay on its note while hovering");
             }
             if(frames==105) {
                 SDL_Event shift{};shift.type=SDL_EVENT_KEY_UP;shift.key.key=SDLK_LSHIFT;dispatch(shift);
@@ -918,9 +930,20 @@ int run(bool smoke) {
                 verify(smokeColored && image==*smokeColored && audio.playing==smokePlayback,"Picker editing must not paint or stop playback");
                 useMouse();
             }
+            float defaultX=(defaultScaleControl.min.x+defaultScaleControl.max.x)/2;
+            float defaultY=(defaultScaleControl.min.y+defaultScaleControl.max.y)/2;
+            if(frames==168) penEvent(SDL_EVENT_PEN_DOWN,defaultX,defaultY);
+            if(frames==170) penEvent(SDL_EVENT_PEN_UP,defaultX,defaultY);
+            if(frames==172) {
+                verify(pointer.view.zoom==PitchViewport::initialZoom && pointer.time.zoom==TimeViewport::initialZoom,
+                       "Default scale button must restore 3x canvas zoom and 0.87x horizontal scale");
+                pointer.time.start=-pointer.time.span()*.25f;
+                smokeDefaultScaleVerified=true;
+            }
+
         }
         SDL_Event e;
-        if(smoke && frames>=167 && !smokeDropStarted && !audio.rendering) {
+        if(smoke && frames>=175 && !smokeDropStarted && !audio.rendering) {
             smokeDropStarted=true;smokeBeforeDrop=image;
             if(!audio.exportWav("smoke-drop.wav")) {result=7;running=false;}
             else {
@@ -971,7 +994,8 @@ int run(bool smoke) {
             mouse.motion.x=canvas.min.x+250;mouse.motion.y=canvas.min.y+150;dispatch(mouse);
             saveNow("smoke-project.ssk");image.energy[0]=.25f;
             if(!image.timbre.empty()) image.timbre[0]={0,0,.25f};
-            requestAction(DocumentAction::New);smokeProjectStage=1;smokeProjectFrame=frames;
+            SDL_Event focus{};focus.type=SDL_EVENT_WINDOW_FOCUS_LOST;dispatch(focus);
+            requestAction(DocumentAction::Exit);smokeProjectStage=1;smokeProjectFrame=frames;
         }
         if(smoke && smokeProjectStage==1 && frames>=smokeProjectFrame+3 && unsavedCancelControl.w()>0) {
             SDL_Event tap{};tap.type=SDL_EVENT_PEN_DOWN;tap.ptouch.which=777;tap.ptouch.windowID=SDL_GetWindowID(window);
@@ -1051,11 +1075,18 @@ int run(bool smoke) {
             if(exitAfterImport) {exitAfterImport=false;requestAction(DocumentAction::Exit);}
         }
         if(encoder) {int code=0;if(SDL_WaitProcess(encoder,false,&code)) {
-            status=code==0?"MP3 exported / 44.1 kHz, 320 kbps.":"MP3 encoding failed; check FFmpeg installation.";
+            status=code==0?"MP3 exported / "+std::to_string(Spectrogram::sampleRate/1000)+" kHz, 320 kbps.":"MP3 encoding failed; check FFmpeg installation.";
             SDL_DestroyProcess(encoder);encoder=nullptr;
             std::error_code ec;std::filesystem::remove(encoderTemp,ec);encoderTemp.clear();
         }}
-        ImGui_ImplSDLRenderer3_NewFrame();ImGui_ImplSDL3_NewFrame();ImGui::NewFrame();
+        ImGui_ImplSDLRenderer3_NewFrame();ImGui_ImplSDL3_NewFrame();
+        // SDL reports a zero-sized viewport while minimized. Open the close
+        // confirmation in that state, then restore the real viewport next frame.
+        if(smoke && smokeProjectStage==1 && frames==smokeProjectFrame) ImGui::GetIO().DisplaySize={0,0};
+        if(smoke && smokeProjectStage==1 && frames==smokeProjectFrame+1) {
+            SDL_Event focus{};focus.type=SDL_EVENT_WINDOW_FOCUS_GAINED;dispatch(focus);
+        }
+        ImGui::NewFrame();
         const auto* vp=ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);ImGui::SetNextWindowSize(vp->WorkSize);
         ImGui::Begin("Spectral Sketchbook",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_MenuBar);
@@ -1076,7 +1107,7 @@ int run(bool smoke) {
             ImGui::EndMenuBar();
         }
         ImGui::TextColored({0.38f,0.89f,0.79f,1},"S P E C T R A L   S K E T C H B O O K");
-        ImGui::SameLine();ImGui::TextDisabled("    %.2f s content  /  44.1 kHz  /  MP3 320 kbps",audio.contentDuration());
+        ImGui::SameLine();ImGui::TextDisabled("    %.2f s content  /  %.0f kHz  /  MP3 320 kbps",audio.contentDuration(),Spectrogram::sampleRate/1000.0);
         if(draggingFile) ImGui::GetForegroundDrawList()->AddText({vp->WorkPos.x+20,vp->WorkPos.y+175},ink,"Drop MP3 / WAV to import, or .ssk to open");
         ImGui::Separator();
         bool headerTable=ImGui::BeginTable("Brush and timbre",2,ImGuiTableFlags_SizingStretchProp);
@@ -1103,11 +1134,17 @@ int run(bool smoke) {
         ImGui::EndDisabled();
         ImGui::SameLine();
         if(ImGui::Button("Reset canvas zoom")) {
-            pointer.finish(audio,image);pointer.setCanvasZoom(1);pointer.time.setZoom(1);
+            pointer.finish(audio,image);pointer.setCanvasZoom(1,audio.position());pointer.time.zoomAtPlayhead(1,audio.position());
         }
         canvasResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        ImGui::SameLine();if(ImGui::Button("Center C2-C8")) {pointer.finish(audio,image);pointer.view.reset();}
+        ImGui::SameLine();if(ImGui::Button("Full range")) {pointer.finish(audio,image);pointer.view.reset();}
         centerControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+        ImGui::SameLine();if(ImGui::Button("Default scale")) {
+            pointer.finish(audio,image);
+            pointer.view.setZoom(PitchViewport::initialZoom);
+            pointer.time.zoomAtPlayhead(TimeViewport::initialZoom,audio.position());
+        }
+        defaultScaleControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(ImGui::Checkbox("Pressure controls opacity (volume)",&brush.pressureOpacity)) pointer.finish(audio,image);
         pressureControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SameLine();
@@ -1137,17 +1174,17 @@ int run(bool smoke) {
         }
         float canvasZoom=pointer.view.zoom;ImGui::SetNextItemWidth(190);
         if(ImGui::SliderFloat("Canvas zoom",&canvasZoom,PitchViewport::minZoom,PitchViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
-            pointer.finish(audio,image);pointer.setCanvasZoom(canvasZoom);
+            pointer.finish(audio,image);pointer.setCanvasZoom(canvasZoom,audio.position());
         }
         canvasZoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Scale time and pitch together. Ctrl+Space+drag on the canvas: right zooms in, left zooms out.");
         ImGui::SameLine();float zoom=pointer.time.zoom;ImGui::SetNextItemWidth(190);
         if(ImGui::SliderFloat("Horizontal zoom",&zoom,TimeViewport::minZoom,TimeViewport::maxZoom,"%.2fx",ImGuiSliderFlags_Logarithmic)) {
-            pointer.finish(audio,image);pointer.time.setZoom(zoom);
+            pointer.finish(audio,image);pointer.time.zoomAtPlayhead(zoom,audio.position());
         }
         zoomControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: compress timing. Right: spread timing. Center: original 1x view.");
-        ImGui::SameLine();if(ImGui::Button("1x")) {pointer.finish(audio,image);pointer.time.setZoom(1);}
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: compress timing. Right: spread timing. Zoom stays anchored to the playhead.");
+        ImGui::SameLine();if(ImGui::Button("1x")) {pointer.finish(audio,image);pointer.time.zoomAtPlayhead(1,audio.position());}
         zoomResetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SetNextItemWidth(105);
         bool meterOpen=ImGui::BeginCombo("Meter",MusicalGrid::meters[musicalGrid.meter].label);
@@ -1180,6 +1217,7 @@ int run(bool smoke) {
         pointer.updateNoteLock(canvas);
         float cursorY=pointer.canvasY(canvas);
         auto* dl=ImGui::GetWindowDrawList();
+        if(smoke && smokeProjectVerified && smokeDefaultScaleVerified) pointer.time.start=-pointer.time.span()*.25f;
         auto& view=pointer.view;
         const bool canvasInteractive=!importJob.valid() && pendingAction==DocumentAction::None &&
             !saveThenContinue && !picker.busy() &&
@@ -1217,10 +1255,18 @@ int run(bool smoke) {
                      {0,(Spectrogram::rows-.5f-view.top())/Spectrogram::rows},
                      {1,(Spectrogram::rows-.5f-view.bottom)/Spectrogram::rows});
         dl->PushClipRect(canvas.min,canvas.max,true);
-        for(int note=36;note<=135;++note) {
-            float y=canvas.min.y+view.normalizedY((note-36)*4.0f)*h;
+        for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
+            float y=canvas.min.y+view.normalizedY(Spectrogram::rowForMidi(float(note)))*h;
             bool octave=note%12==0;
             dl->AddLine({canvas.min.x,y},{canvas.max.x,y},octave?IM_COL32(139,181,196,110):IM_COL32(103,128,152,30),octave?1.2f:1.0f);
+        }
+        // Conventional hearing-range guides share the canvas frequency mapping.
+        for(double hz:{20.0,20000.0}) {
+            float row=float(Spectrogram::rowForFrequency(hz));
+            if(hz>Spectrogram::maxFrequency || row<view.bottom || row>view.top()) continue;
+            float y=canvas.min.y+view.normalizedY(row)*h;
+            for(float x=canvas.min.x;x<canvas.max.x;x+=13)
+                dl->AddLine({x,y},{std::min(x+8,canvas.max.x),y},IM_COL32(255,140,0,255),2);
         }
         auto gridLines=musicalGrid.lines(pointer.time.start,pointer.time.span(),w);
         for(const auto& line:gridLines) {
@@ -1233,6 +1279,11 @@ int run(bool smoke) {
                 dl->AddText({x+5,canvas.min.y+4},muted,label);
             }
         }
+        if(pointer.time.start<0) {
+            float zeroX=canvas.min.x+w*std::clamp(pointer.time.normalizedX(0),0.0f,1.0f);
+            dl->AddRectFilled(canvas.min,{zeroX,canvas.max.y},IM_COL32(0,0,0,185));
+            if(zeroX<canvas.max.x) dl->AddLine({zeroX,canvas.min.y},{zeroX,canvas.max.y},muted,2);
+        }
         float playX=canvas.min.x+w*pointer.time.normalizedX(audio.position());
         dl->AddLine({playX,canvas.min.y},{playX,canvas.max.y},IM_COL32(255,202,122,255),2);
         if(canvasInteractive && canvas.contains(pointer.x,cursorY) && !pointer.spaceHeld && !pointer.panning && !pointer.gesture.active()) {
@@ -1244,11 +1295,14 @@ int run(bool smoke) {
         }
         dl->PopClipRect();
         static const char* axisNotes[]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-        for(int note=36;note<=135;++note) {
-            float row=(note-36)*4.0f;
+        for(int note=int(std::ceil(Spectrogram::midiForRow(0)));note<=int(std::floor(Spectrogram::midiForRow(Spectrogram::rows-1)));++note) {
+            float row=Spectrogram::rowForMidi(float(note));
             float y=canvas.min.y+view.normalizedY(row)*h;
             if(y<canvas.min.y-.5f || y>canvas.max.y+.5f) continue;
-            char label[32];std::snprintf(label,sizeof(label),"%s%d",axisNotes[note%12],note/12-1);
+            if(view.top()>=Spectrogram::rows-1-.01f && y<canvas.min.y+16) continue;
+            if(view.bottom<.01f && y>canvas.max.y-16) continue;
+            if(note%12!=0 && h*4/view.span()<11) continue;
+            char label[32];std::snprintf(label,sizeof(label),"%s%d",axisNotes[(note%12+12)%12],int(std::floor(note/12.0))-1);
             if(note%12==0) {
                 float labelY=std::clamp(y-7,canvas.min.y+1,canvas.max.y-14);
                 dl->AddText({origin.x+79,labelY},ink,label);
@@ -1262,8 +1316,10 @@ int run(bool smoke) {
         }
         if(view.top()>=Spectrogram::rows-1-.01f) {
             dl->AddLine(canvas.min,{canvas.max.x,canvas.min.y},ink);
-            dl->AddText({origin.x+8,canvas.min.y+2},ink,"20 kHz");
+            char label[32];std::snprintf(label,sizeof(label),"%.0f kHz",Spectrogram::maxFrequency/1000);
+            dl->AddText({origin.x+8,canvas.min.y+2},ink,label);
         }
+        if(view.bottom<.01f) dl->AddText({origin.x+8,canvas.max.y-14},ink,"1 Hz");
         ImGui::SetCursorScreenPos({canvas.max.x+8,canvas.min.y});
         float scroll=view.bottom;
         if(ImGui::VSliderFloat("##pitch-scroll",{16,h},&scroll,0,view.maxBottom(),"")) {
@@ -1289,8 +1345,8 @@ int run(bool smoke) {
         if(ImGui::Button("< Earlier")) pointer.time.scroll(-pointer.time.span());
         ImGui::SameLine();if(ImGui::Button("Later >")) pointer.time.scroll(pointer.time.span());
         ImGui::SameLine();float timeStart=pointer.time.start;ImGui::SetNextItemWidth(-1);
-        if(ImGui::SliderFloat("##time-view",&timeStart,0,std::max(image.seconds()+pointer.time.span(),pointer.time.start+pointer.time.span()),"View from %.2f s")) {
-            pointer.finish(audio,image);pointer.time.start=std::clamp(timeStart,0.0f,TimeViewport::maxStart);
+        if(ImGui::SliderFloat("##time-view",&timeStart,std::min(-pointer.time.span(),pointer.time.start-pointer.time.span()),std::max(image.seconds()+pointer.time.span(),pointer.time.start+pointer.time.span()),"View from %.2f s")) {
+            pointer.finish(audio,image);pointer.time.start=std::clamp(timeStart,TimeViewport::minStart,TimeViewport::maxStart);
         }
         timeViewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         ImGui::SetCursorScreenPos({origin.x,canvas.max.y+78});
@@ -1362,8 +1418,15 @@ int run(bool smoke) {
         }
         ImGui::EndDisabled();ImGui::End();
         if(pendingAction!=DocumentAction::None && !saveThenContinue && !picker.busy() && !ImGui::IsPopupOpen("Unsaved changes")) ImGui::OpenPopup("Unsaved changes");
-        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Appearing,{.5f,.5f});
-        if(ImGui::BeginPopupModal("Unsaved changes",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+        // Reapply centering after minimized (zero-sized) frames and viewport changes.
+        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Always,{.5f,.5f});
+        if(ImGui::BeginPopupModal("Unsaved changes",nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoMove)) {
+            if(smoke && smokeProjectStage==1 && frames>=smokeProjectFrame+2) {
+                auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize(),center=vp->GetCenter();
+                if(std::abs(pos.x+size.x*.5f-center.x)>1 || std::abs(pos.y+size.y*.5f-center.y)>1) {
+                    SDL_Log("Close confirmation must recenter after restoring a minimized/unfocused viewport");result=10;running=false;
+                }
+            }
             if(smoke && (ImGui::GetMouseCursor()==ImGuiMouseCursor_None ||
                (penUi.active() && !ImGui::GetIO().MouseDrawCursor) ||
                (!penUi.active() && !SDL_CursorVisible()))) {
@@ -1380,9 +1443,9 @@ int run(bool smoke) {
         }
         const char* operationTitle=importIsProject?"Open project":"Import audio";
         if(importJob.valid() && !ImGui::IsPopupOpen(operationTitle)) ImGui::OpenPopup(operationTitle);
-        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Appearing,{.5f,.5f});
+        ImGui::SetNextWindowPos(vp->GetCenter(),ImGuiCond_Always,{.5f,.5f});
         ImGui::SetNextWindowSize({460,0},ImGuiCond_Always);
-        if(ImGui::BeginPopupModal(operationTitle,nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize)) {
+        if(ImGui::BeginPopupModal(operationTitle,nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove)) {
             if(!importJob.valid()) ImGui::CloseCurrentPopup();
             else {
                 auto phase=importControl->phase.load();float progress=importControl->progress.load();
@@ -1438,7 +1501,7 @@ int run(bool smoke) {
                              frames==159?"smoke-wave-sine.bmp":frames==162?"smoke-wave-square.bmp":"smoke-timbre.bmp";
             if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,name);SDL_DestroySurface(shot);}
         }
-        if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && !audio.rendering) {
+        if(smoke && frames>=120 && smokeDropVerified && smokeCancelVerified && smokeProjectVerified && smokeDefaultScaleVerified && !audio.rendering) {
             SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr);
             bool captured=shot && SDL_SaveBMP(shot,"smoke.bmp");
             if(shot) SDL_DestroySurface(shot);

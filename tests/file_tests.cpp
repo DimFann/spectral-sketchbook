@@ -50,7 +50,7 @@ int main(int argc,char** argv) {
     auto wave=folder/std::filesystem::path(u8"tone \u00e9.wav"),mp3=folder/std::filesystem::path(u8"tone \u00e9.mp3");
     {
         AudioEngine audio;Spectrogram image;image.lengthSamples=22050;image.resizeWidth(98);
-        for(int x=0;x<image.width;++x) image.energy[132*image.width+x]=.4f;
+        for(int x=0;x<image.width;++x) image.energy[int(Spectrogram::rowForMidi(69))*image.width+x]=.4f;
         audio.requestRender(image);
         Uint64 start=SDL_GetTicks();while(audio.rendering && SDL_GetTicks()-start<4000) SDL_Delay(2);
         check(!audio.rendering && audio.exportWav(wave),"Could not export Unicode WAV path");

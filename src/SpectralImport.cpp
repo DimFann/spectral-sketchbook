@@ -30,9 +30,9 @@ Spectrogram analyzeAudio(std::span<const float> pcm,ImportControl* control) {
                 }
             }
         }
-        for(int bin=1;bin<n/2;++bin) {
-            float hz=float(bin)*Spectrogram::sampleRate/n;if(hz<65.4f || hz>20000) continue;
-            float row=4*(69+12*std::log2(hz/440)-Spectrogram::lowMidi);
+        for(int bin=1;bin<=n/2;++bin) {
+            float hz=float(bin)*Spectrogram::sampleRate/n;if(hz<Spectrogram::minFrequency || hz>Spectrogram::maxFrequency) continue;
+            float row=float(Spectrogram::rowForFrequency(hz));
             int r=int(row);if(r<0 || r>=Spectrogram::rows) continue;
             float amp=std::abs(bins[bin])*(4.0f/n)/.035f;
             float fraction=row-r;

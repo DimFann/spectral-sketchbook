@@ -11,7 +11,19 @@
 
 namespace drawdaw {
 double Spectrogram::frequency(double row) {
-    return std::min(20000.0,440.0 * std::exp2((lowMidi + row * 0.25 - 69.0)/12.0));
+    row=std::clamp(row,0.0,double(rows-1));
+    if(row==0) return minFrequency;
+    if(row==rows-1) return maxFrequency;
+    double hz=440.0 * std::exp2((lowMidi + row * 0.25 - 69.0)/12.0);
+    if(row<1) return std::exp2(row*std::log2(frequency(1)));
+    if(row>rows-2) return frequency(rows-2)*std::exp2((row-(rows-2))*std::log2(maxFrequency/frequency(rows-2)));
+    return hz;
+}
+double Spectrogram::rowForFrequency(double hz) {
+    hz=std::clamp(hz,minFrequency,maxFrequency);
+    if(hz<frequency(1)) return std::log2(hz)/std::log2(frequency(1));
+    if(hz>frequency(rows-2)) return rows-2+std::log2(hz/frequency(rows-2))/std::log2(maxFrequency/frequency(rows-2));
+    return 4*(69+12*std::log2(hz/440)-lowMidi);
 }
 void Spectrogram::clear() {
     std::fill(energy.begin(), energy.end(), 0.0f);

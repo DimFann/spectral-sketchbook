@@ -16,7 +16,7 @@ int main() {
     check(saveProject(path,blank,error),"Saving a blank project failed");
     auto opened=loadProject(path);check(opened.image && *opened.image==blank,"Blank project did not round-trip");
     std::vector<float> source(22050);
-    for(size_t i=0;i<source.size();++i) source[i]=.04f*std::sin(2*3.141592653589793*440*i/44100);
+    for(size_t i=0;i<source.size();++i) source[i]=.04f*std::sin(2*3.141592653589793*440*i/Spectrogram::sampleRate);
     auto image=analyzeAudio(source);image.truncateBefore(1234);image.truncateAfter(8000);
     image.stamp(300,88,800,288,16,0,.4f,false,0,288,0,2);
     auto expected=synthesize(image);

@@ -21,22 +21,38 @@ double magnitude(const std::vector<float>& v,double hz) {
     return std::hypot(re,im);
 }
 int main() {
-    std::vector<float> source(44100);
-    for(size_t i=0;i<source.size();++i) source[i]=float(.08*std::sin(2*std::numbers::pi*440*i/44100)+
-        .06*std::sin(2*std::numbers::pi*880*i/44100)+.03*std::sin(2*std::numbers::pi*40*i/44100));
+    std::vector<float> source(Spectrogram::sampleRate);
+    for(size_t i=0;i<source.size();++i) source[i]=float(.08*std::sin(2*std::numbers::pi*440*i/Spectrogram::sampleRate)+
+        .06*std::sin(2*std::numbers::pi*880*i/Spectrogram::sampleRate)+.03*std::sin(2*std::numbers::pi*40*i/Spectrogram::sampleRate)+
+        .02*std::sin(2*std::numbers::pi*22000*i/Spectrogram::sampleRate));
     // Include transients that a magnitude-only oscillator bank cannot reproduce.
     source[1000]+=.25f;source[20000]-=.2f;
     auto image=analyzeAudio(source);auto pristine=image;
     check(synthesize(image)==source,"Untouched import must retain original phase, pitch, transients and amplitude exactly");
+    for(double hz:{40.0,22000.0}) {
+        auto edited=pristine;
+        int center=int(std::round(Spectrogram::rowForFrequency(hz)));
+        float baseline=0;
+        // Cover the low-frequency FFT bins on both sides of the 40 Hz tone.
+        int radius=hz<100?24:8;
+        for(int row=std::max(0,center-radius);row<=std::min(Spectrogram::rows-1,center+radius);++row) for(int x=0;x<edited.width;++x) {
+            baseline=std::max(baseline,edited.at(x,row));
+            edited.energy[size_t(row)*edited.width+x]=0;
+        }
+        check(baseline>.05f,"Imports must populate frequencies below C2 and above 20 kHz");
+        auto rendered=synthesize(edited);
+        check(magnitude(rendered,hz)<magnitude(source,hz)*.15,"Expanded-range erasing must attenuate the selected frequency");
+        check(magnitude(rendered,440)>magnitude(source,440)*.97,"Expanded-range erasing must preserve A4");
+    }
     EditHistory history;history.begin(image);
-    for(int row=124;row<=140;++row) for(int x=0;x<image.width;++x) image.energy[size_t(row)*image.width+x]=0;
+    for(int row=int(Spectrogram::rowForMidi(69))-8;row<=int(Spectrogram::rowForMidi(69))+8;++row) for(int x=0;x<image.width;++x) image.energy[size_t(row)*image.width+x]=0;
     history.commit(image);auto erased=synthesize(image);
     check(magnitude(erased,440)<magnitude(source,440)*.08,"Spectral erasing must attenuate the selected frequency");
     check(magnitude(erased,880)>magnitude(source,880)*.97,"Spectral erasing must preserve distant frequencies");
-    check(magnitude(erased,40)>magnitude(source,40)*.97,"Imported bass below the editor range must remain intact");
+    check(magnitude(erased,40)>magnitude(source,40)*.97,"Distant imported bass must remain intact");
     check(history.undo(image) && image==pristine && synthesize(image)==source,"Undo must restore original source fidelity");
     auto local=pristine;
-    for(int row=124;row<=140;++row) for(int x=0;x<local.width;++x) {
+    for(int row=int(Spectrogram::rowForMidi(69))-8;row<=int(Spectrogram::rowForMidi(69))+8;++row) for(int x=0;x<local.width;++x) {
         float time=float(x)/Spectrogram::columnsPerSecond;
         if(time>=.4f && time<=.5f) local.energy[size_t(row)*local.width+x]=0;
     }
@@ -70,7 +86,7 @@ int main() {
     cropped=pristine;cropped.truncateBefore(33075);
     verifyRegrowth(cropped,"Drawing after Truncate before revived deleted imported samples");
     cropped=pristine;
-    for(int row=124;row<=140;++row) for(int x=0;x<cropped.width;++x) cropped.energy[size_t(row)*cropped.width+x]=0;
+    for(int row=int(Spectrogram::rowForMidi(69))-8;row<=int(Spectrogram::rowForMidi(69))+8;++row) for(int x=0;x<cropped.width;++x) cropped.energy[size_t(row)*cropped.width+x]=0;
     cropped.truncateAfter(11025);
     verifyRegrowth(cropped,"Spectral eraser processing leaked imported audio past the retained source cut");
     image=pristine;
@@ -81,9 +97,9 @@ int main() {
     image.clear();check(!image.sourcePcm && !image.reference,"Clear must discard the original source layer");
     for(float v:synthesize(image)) check(v==0,"Clear must silence imported audio");
     // Exercise cooperative cancellation in the edited, phase-preserving renderer.
-    auto longSource=source;longSource.resize(44100*12,.01f);
+    auto longSource=source;longSource.resize(Spectrogram::sampleRate*12,.01f);
     image=analyzeAudio(longSource);
-    for(int x=0;x<image.width;++x) image.energy[132*image.width+x]=0;
+    for(int x=0;x<image.width;++x) image.energy[int(Spectrogram::rowForMidi(69))*image.width+x]=0;
     auto control=std::make_shared<ImportControl>();
     auto job=std::async(std::launch::async,[&] {
         try {synthesize(image,control.get());return false;}catch(const ImportCancelled&) {return true;}
