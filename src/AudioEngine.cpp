@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "SynthesisCache.h"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -16,6 +17,7 @@ AudioEngine::AudioEngine() {
     if(!stream) error=SDL_GetError();
     else if(!SDL_ResumeAudioStreamDevice(stream)) { error=SDL_GetError(); SDL_DestroyAudioStream(stream); stream=nullptr; }
     worker=std::thread([this] {
+        SynthesisCache cache;
         for(;;) {
             std::unique_lock lock(mutex);
             changed.wait(lock,[this]{return quit || pending.has_value();});
@@ -23,7 +25,7 @@ AudioEngine::AudioEngine() {
             auto image=std::move(*pending); pending.reset();
             unsigned epoch=renderEpoch;
             lock.unlock();
-            auto result=std::make_shared<const RenderedAudio>(synthesize(image));
+            auto result=std::make_shared<const RenderedAudio>(cache.render(image));
             lock.lock();
             // Publish intermediate results too: sustained drawing must not starve
             // playback just because another newer snapshot is waiting.
@@ -40,13 +42,13 @@ AudioEngine::~AudioEngine() {
     if(stream) SDL_DestroyAudioStream(stream);
 }
 void AudioEngine::requestRender(const Spectrogram& image) {
-    { std::lock_guard lock(mutex); pending=image; rendering=true; }
+    { std::lock_guard lock(mutex); pending=image; ++requestCount;rendering=true; }
     changed.notify_one();
 }
 void AudioEngine::installImport(std::vector<float> audio) {
     auto ready=std::make_shared<const RenderedAudio>(std::move(audio));
     std::lock_guard lock(mutex);
-    ++renderEpoch;pending.reset();
+    ++renderEpoch;++requestCount;pending.reset();
     if(stream) SDL_LockAudioStream(stream);
     playing=false;cursor=0;pcm.store(std::move(ready));++renderCount;rendering=false;
     if(stream) {SDL_ClearAudioStream(stream);SDL_UnlockAudioStream(stream);}

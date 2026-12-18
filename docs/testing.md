@@ -40,3 +40,18 @@ GUI smoke also checks that Esc resets vertical zoom to 1x without changing horiz
 Musical-grid tests cover the 4/4 at 90 BPM default, bar/beat/subdivision counts, 3/4 and 6/8 timing, panning anchors, density reduction, and saved tempo/meter validation. GUI smoke selects a meter with the pen, drags tempo, types a decimal BPM value, and verifies unchanged audio/content plus the requested control order. Inspect `smoke-timing.bmp` for bar lines and the separate ruler border, and `smoke-layout-small.bmp` for the layout at 1024 by 720.
 
 Shift note-lock smoke checks compare mouse and pen draw/erase gestures with vertical drift against perfectly horizontal strokes at normal and scrolled/zoomed pitch scales. They check hover snapping, releasing Shift mid-stroke, and focus-loss cleanup. `smoke-note-snap.bmp` shows the locked cursor and note label.
+
+## Performance checks
+
+After building with the README commands, run these from the repository root:
+
+```powershell
+.\build\Release\performance_bench.exe
+.\build\Release\SpectralSketchbook.exe --performance-test
+```
+
+The DSP benchmark measures a full two-second colored clip and a small subsequent edit. The GUI benchmark uses a fixed colored scene and moving cursor, reports hover performance followed by forced visible redraw performance, and exits without reading or saving preferences. FPS depends on the display/VSync and hardware; compare canvas CPU time as well as FPS.
+
+On the development Windows machine, the initial benchmark measured about 43 fps, 14.0 ms per canvas raster, and 461 ms for a small audio edit. After caching, a measured hover run reached about 117 fps and 0.63 ms per canvas raster; the small audio edit took about 11 ms. A later forced-visible-redraw run measured 120 fps and 5.4 ms per canvas raster. These are representative measurements, not timing assertions in CTest.
+
+`cache_tests` compares incremental audio against full synthesis through draw, erase, color-only changes, undo, growth, both trims, length-only changes, empty clips, imports, and switching documents. It compares cached canvas pixels against uncached sampling across previews, invalidation, scrolling/zoom, and imports, and verifies stationary frames reuse their base pixels.

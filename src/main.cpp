@@ -12,6 +12,7 @@
 #include "BrushShape.h"
 #include "BrushPreview.h"
 #include "CanvasSampling.h"
+#include "CanvasRaster.h"
 #include "ProjectIO.h"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -45,7 +46,9 @@ std::string nearestNoteLabel(float row) {
     return std::string(notes[(note%12+12)%12])+std::to_string(int(std::floor(note/12.0))-1);
 }
 void drawCursorNote(ImVec2 tip,float radius,const Rect& canvas,const PitchViewport& view) {
-    std::string label=nearestNoteLabel(view.rowAt(std::clamp((tip.y-canvas.min.y)/canvas.h(),0.0f,1.0f)));
+    float row=view.rowAt(std::clamp((tip.y-canvas.min.y)/canvas.h(),0.0f,1.0f));
+    char frequency[32];std::snprintf(frequency,sizeof(frequency)," / %.1f Hz",Spectrogram::frequency(row));
+    std::string label=nearestNoteLabel(row)+frequency;
     ImVec2 size=ImGui::CalcTextSize(label.c_str());
     // Fit the text inside a large brush; keep small brush tips unobscured.
     bool inside=radius>=std::hypot(size.x,size.y)*.5f+5;
@@ -303,13 +306,13 @@ void theme() {
     s.Colors[ImGuiCol_SliderGrab]={0.38f,0.87f,0.77f,1};
     s.Colors[ImGuiCol_CheckMark]={0.38f,0.87f,0.77f,1};
 }
-int run(bool smoke) {
+int run(bool smoke,bool performance=false) {
     SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS,"0"); // PenUiBridge owns pen-to-UI routing.
     SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS,"0");
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO)) {SDL_Log("%s",SDL_GetError());return 1;}
     SDL_SetEventEnabled(SDL_EVENT_DROP_FILE,true);
     std::filesystem::path preferencesPath;
-    if(!smoke) {
+    if(!smoke && !performance) {
         if(char* directory=SDL_GetPrefPath("SpectralSketchbook","SpectralSketchbook")) {
             std::string_view utf8(directory);
             preferencesPath=std::filesystem::path(std::u8string(utf8.begin(),utf8.end()))/"preferences.ini";
@@ -392,8 +395,9 @@ int run(bool smoke) {
     std::vector<float> smokeGestureImage;Brush smokeGestureBrush;
     bool smokePlayback=false,smokePlaybackStarted=false,smokeDefaultScaleVerified=false;
     unsigned smokeRenderCount=0;
-    std::vector<unsigned char> pixels(Spectrogram::columns*Spectrogram::rows*4);
+    CanvasRaster canvasRaster;
     BrushPreview cursorPreview;
+    Uint64 performanceStart=SDL_GetTicksNS(),rasterNs=0;
     bool running=true;int frames=0;std::string status="Draw a sound. Press Space to listen.";
     SDL_Process* encoder=nullptr;
     FilePicker picker;std::future<ImportResult> importJob;
@@ -538,6 +542,14 @@ int run(bool smoke) {
         if(pendingAction!=DocumentAction::None || picker.busy()) return;
         shortcut(e);pointer.event(e,image,canvas,activeBrush(),audio);
     };
+    if(performance) {
+        image.enableColor();
+        for(int row=380;row<460;++row) for(int x=40;x<340;++x) {
+            image.energy[size_t(row)*image.width+x]=.4f;
+            image.timbre[size_t(row)*image.width+x]={0,.2f,.2f};
+        }
+        audio.requestRender(image);
+    }
     while(running) {
         if(smoke && frames==1) {
             {
@@ -1214,6 +1226,7 @@ int run(bool smoke) {
         float w=std::max(200.0f,ImGui::GetContentRegionAvail().x-gutter-36);
         float h=std::max(180.0f,ImGui::GetContentRegionAvail().y-215);
         canvas={{origin.x+gutter,origin.y+15},{origin.x+gutter+w,origin.y+15+h}};
+        if(performance) {pointer.x=canvas.min.x+w*(.5f+.15f*std::sin(frames*.04f));pointer.y=canvas.min.y+h*.5f;}
         pointer.updateNoteLock(canvas);
         float cursorY=pointer.canvasY(canvas);
         auto* dl=ImGui::GetWindowDrawList();
@@ -1237,20 +1250,13 @@ int run(bool smoke) {
             cursorPreview.update(image,stampTip.x-canvas.min.x,stampTip.y-canvas.min.y,w,h,
                                  brush,inputPressure,view.bottom,view.top(),pointer.time.start,pointer.time.span());
         }
-        std::vector<CanvasColumn> columns;columns.reserve(Spectrogram::columns);
-        for(int x=0;x<Spectrogram::columns;++x) columns.emplace_back(pointer.time.start,pointer.time.span(),x);
-        for(int y=0;y<Spectrogram::rows;++y) {
-            int row=Spectrogram::rows-1-y;
-            const BrushPreview* rowPreview=showStamp && cursorPreview.affectsRow(row)?&cursorPreview:nullptr;
-            for(int x=0;x<Spectrogram::columns;++x) {
-                auto pixel=sampleCanvas(image,rowPreview,row,columns[x]);
-                float baseline=image.sourcePcm && image.reference?image.reference->sample(pixel.column,row):0;
-                ImU32 c=canvasColor(pixel.energy,pixel.density,baseline);
-                int p=(y*Spectrogram::columns+x)*4;
-                pixels[p]=c&255;pixels[p+1]=(c>>8)&255;pixels[p+2]=(c>>16)&255;pixels[p+3]=255;
-            }
-        }
-        SDL_UpdateTexture(texture,nullptr,pixels.data(),Spectrogram::columns*4);
+        Uint64 rasterStart=performance?SDL_GetTicksNS():0;
+        canvasRaster.update(image,showStamp?&cursorPreview:nullptr,pointer.time.start,pointer.time.span(),
+                            view.bottom,view.top(),audio.requestedCount(),pointer.stroke || (performance && frames>=90),
+                            [](float energy,WaveMix density,float baseline) {return canvasColor(energy,density,baseline);});
+        SDL_Rect textureRegion{0,canvasRaster.firstRow,Spectrogram::columns,canvasRaster.rowCount};
+        SDL_UpdateTexture(texture,&textureRegion,canvasRaster.pixels.data()+size_t(canvasRaster.firstRow)*Spectrogram::columns,Spectrogram::columns*4);
+        if(performance) rasterNs+=SDL_GetTicksNS()-rasterStart;
         dl->AddImage((ImTextureID)(intptr_t)texture,canvas.min,canvas.max,
                      {0,(Spectrogram::rows-.5f-view.top())/Spectrogram::rows},
                      {1,(Spectrogram::rows-.5f-view.bottom)/Spectrogram::rows});
@@ -1509,6 +1515,11 @@ int run(bool smoke) {
             running=false;
         }
         SDL_RenderPresent(renderer);++frames;
+        if(performance && (frames==90 || frames==180)) {
+            SDL_Log("Performance (%s): %.1f fps, %.3f ms/frame canvas raster",frames==90?"hover":"full visible redraw",90*1e9/double(SDL_GetTicksNS()-performanceStart),rasterNs/1e6/90);
+            performanceStart=SDL_GetTicksNS();rasterNs=0;
+            if(frames==180) running=false;
+        }
         if(!preferencesPath.empty()) {
             auto next=capturePreferences();Uint64 now=SDL_GetTicks();
             if(next!=observedPreferences) {observedPreferences=next;preferencesChangedAt=now;}
@@ -1519,7 +1530,9 @@ int run(bool smoke) {
                 else {status=error;SDL_Log("%s",error.c_str());}
             }
         }
-        SDL_Delay(8);
+        // VSync paces active frames; a second sleep can miss the next refresh.
+        if(smoke) SDL_Delay(8);
+        else if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) SDL_Delay(16);
     }
     if(importJob.valid()) {importControl->cancelRequested=true;importJob.get();}
     if(!preferencesPath.empty()) {
@@ -1535,4 +1548,4 @@ int run(bool smoke) {
     SDL_DestroyRenderer(renderer);SDL_DestroyWindow(window);SDL_Quit();return result;
 }
 }
-int main(int argc,char** argv) {return run(argc>1 && std::string(argv[1])=="--smoke-test");}
+int main(int argc,char** argv) {return run(argc>1 && std::string(argv[1])=="--smoke-test",argc>1 && std::string(argv[1])=="--performance-test");}

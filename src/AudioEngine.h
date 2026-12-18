@@ -22,6 +22,7 @@ public:
     bool exportWav(const std::filesystem::path& path) const;
     float duration() const {return float(pcm.load()->size())/Spectrogram::sampleRate;}
     float contentDuration() const {return float(pcm.load()->contentEnd)/Spectrogram::sampleRate;}
+    unsigned requestedCount() const {return requestCount.load();}
     unsigned renderedCount() const {return renderCount.load();}
     float position() const { return float(cursor.load())/Spectrogram::sampleRate; }
     bool available() const { return stream != nullptr; }
@@ -41,7 +42,7 @@ private:
     SDL_AudioStream* stream = nullptr;
     std::atomic<int> cursor{0};
     std::atomic<std::shared_ptr<const RenderedAudio>> pcm;
-    std::atomic<unsigned> renderCount{0};
+    std::atomic<unsigned> renderCount{0},requestCount{0};
     // Accessed exclusively by the SDL audio callback.
     std::shared_ptr<const RenderedAudio> currentPcm,previousPcm;
     int fadeRemaining=0;

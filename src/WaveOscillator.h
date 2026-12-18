@@ -44,8 +44,11 @@ public:
     }
     float sample(WaveMix mix,float phase,float sine,int level) const {
         auto w=mix.weights();
-        return w.sine*sine+w.saw*lookup(tables[level][0],phase)+
-               w.square*lookup(tables[level][1],phase)+w.triangle*lookup(tables[level][2],phase);
+        float value=w.sine*sine;
+        if(w.saw>0) value+=w.saw*lookup(tables[level][0],phase);
+        if(w.square>0) value+=w.square*lookup(tables[level][1],phase);
+        if(w.triangle>0) value+=w.triangle*lookup(tables[level][2],phase);
+        return value;
     }
 };
 }
