@@ -5,6 +5,7 @@
 #include <mutex>
 #include <thread>
 #include <optional>
+#include <chrono>
 
 namespace drawdaw {
 class StrokeWorker {
@@ -21,6 +22,21 @@ public:
     StrokeWorker():worker([this] {
         Spectrogram image;std::optional<Spectrogram> before;
         bool first=true,changed=false;Point last{};std::optional<std::pair<double,double>> damage;
+        std::vector<InstrumentPoint> instrumentPath;
+        InstrumentSettings instrumentSettings;WaveMix instrumentWave;uint32_t instrumentSeed=0;
+        bool instrumentPending=false;
+        auto nextInstrumentPublish=std::chrono::steady_clock::now();
+        auto renderInstrument=[&] {
+            if(!instrumentPending || !before) return;
+            image=*before;
+            changed=paintInstrument(image.selected(),instrumentPath,instrumentSettings,instrumentWave,instrumentSeed);
+            if(changed) {
+                image.lengthSamples=std::max(image.lengthSamples,image.selected().lengthSamples);
+                damage=std::pair{Spectrogram::minFrequency,Spectrogram::maxFrequency};
+            }
+            instrumentPending=false;
+            nextInstrumentPublish=std::chrono::steady_clock::now()+std::chrono::milliseconds(120);
+        };
         auto publish=[&](bool complete) {
             Result result{deferredShared<const Spectrogram>(image),complete?std::move(before):std::nullopt,complete,damage,changed};
             std::lock_guard lock(mutex);
@@ -33,10 +49,20 @@ public:
             auto command=std::move(commands.front());commands.pop_front();lock.unlock();
             if(command.type==0) {
                 if(command.initial) image=std::move(*command.initial);
-                before=image;first=true;changed=false;damage.reset();
-            } else if(command.type==2) {publish(true);}
+                before=image;first=true;changed=false;damage.reset();instrumentPath.clear();instrumentPending=false;
+                nextInstrumentPublish=std::chrono::steady_clock::now();
+            } else if(command.type==2) {renderInstrument();publish(true);}
             else {
                 const auto& p=command.point;
+                if(image.selected().instrumentMode && !p.brush.erase) {
+                    if(instrumentPath.empty()) {instrumentSettings=p.brush.instrument;instrumentWave=p.brush.wave;instrumentSeed=p.seed;}
+                    double seconds=p.start+double(p.x)/p.w*p.span;
+                    double row=p.top-double(p.y)/p.h*(p.top-p.bottom);
+                    if(seconds>=0) instrumentPath.push_back({seconds,Spectrogram::frequency(row),p.brush.opacity(p.pressure)});
+                    instrumentPending=true;
+                    if(std::chrono::steady_clock::now()>=nextInstrumentPublish) {renderInstrument();if(changed) publish(false);}
+                    continue;
+                }
                 if(first) {last=p;first=false;}
                 float dx=p.x-last.x,dy=p.y-last.y;
                 int steps=std::max(1,int(std::ceil(std::hypot(dx,dy)/std::max(1.0f,p.brush.radius*.2f))));

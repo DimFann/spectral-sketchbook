@@ -1,11 +1,34 @@
 #include "Spectrogram.h"
 #include "SynthesisCache.h"
 #include "SpectralImport.h"
+#include "ProjectIO.h"
 #include <chrono>
 #include <iostream>
 using namespace drawdaw;
 using Clock=std::chrono::steady_clock;
-int main() {
+int main(int argc,char** argv) {
+    if(argc>1) {
+        auto loaded=loadProject(argv[1]);
+        if(!loaded.image) {std::cerr<<loaded.error<<'\n';return 1;}
+        auto image=*loaded.image;SynthesisCache left(-1),right(1);
+        std::vector<float> l,r;
+        auto measure=[&](const char* label) {
+            auto start=Clock::now();l=left.render(image);r=right.render(image);
+            std::cout<<label<<": "<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<" ms; "
+                <<left.lastWork().toneSamples<<" tone samples, "<<left.lastWork().retainedSamples<<" retained samples/channel\n";
+        };
+        measure("Cold stereo render");measure("Unchanged stereo render");
+        auto& layer=image.selected();float top=float(layer.rowCount()-1),height=float(layer.rowCount());
+        float y=height*(1-float(layer.rowForHz(110))/top);
+        for(int i=0;i<4;++i) {
+            layer.stamp(300+float(i)*2,y,1000,height,6,.65f,.8f,false,0,top,0,3,WaveMix{.5f,0,.5f});
+            measure("Small stereo paint update");
+        }
+        auto reference=synthesize(image,nullptr,-1);float error=0;
+        for(size_t i=0;i<l.size();++i) error=std::max(error,std::abs(l[i]-reference[i]));
+        std::cout<<"Maximum sample error against full synthesis: "<<error<<'\n';
+        return error>.000003f?1:0;
+    }
     Spectrogram image;image.enableColor();
     for(int row=380;row<460;++row) for(int x=40;x<340;++x) {
         image.energy[size_t(row)*image.width+x]=.4f;

@@ -29,8 +29,10 @@ AudioEngine::AudioEngine() {
             changed.wait(lock,[this]{return quit || bool(pending);});
             if(quit) return;
             auto image=std::move(pending);
+            auto caches=std::move(pendingCaches);
             unsigned epoch=renderEpoch;
             lock.unlock();
+            if(caches) {left=std::move(caches->left);right=std::move(caches->right);}
             auto l=left.render(*image),r=image->hasStereo()?right.render(*image):l;
             auto result=std::make_shared<const RenderedAudio>(std::move(l),std::move(r));
             lock.lock();
@@ -53,10 +55,11 @@ void AudioEngine::requestRender(const Spectrogram& image,bool paintUpdate) {
     { std::lock_guard lock(mutex);pending.swap(snapshot);++requestCount;if(!paintUpdate) ++documentCount;rendering=true; }
     changed.notify_one();
 }
-void AudioEngine::installImport(std::vector<float> audio,std::vector<float> right) {
+void AudioEngine::installImport(std::vector<float> audio,std::vector<float> right,std::shared_ptr<StereoSynthesisCache> caches) {
     auto ready=std::make_shared<const RenderedAudio>(std::move(audio),std::move(right));
     std::lock_guard lock(mutex);
     ++renderEpoch;++requestCount;++documentCount;pending.reset();
+    pendingCaches.swap(caches);
     if(stream) SDL_LockAudioStream(stream);
     playing=false;cursor=0;pcm.store(std::move(ready));++renderCount;rendering=false;
     if(stream) {SDL_ClearAudioStream(stream);SDL_UnlockAudioStream(stream);}

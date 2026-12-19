@@ -15,7 +15,7 @@
 namespace drawdaw {
 namespace {
 constexpr std::array<char,8> magic{'S','S','K','P','R','O','J','\0'};
-constexpr uint32_t version=11;
+constexpr uint32_t version=12;
 void validateColor(const Spectrogram& image) {
     if(image.timbre.empty()) return;
     if(image.timbre.size()!=image.energy.size()) throw std::runtime_error("Invalid project color dimensions.");
@@ -63,6 +63,7 @@ std::vector<float> floats(std::istream& in,size_t count,bool grid,ImportControl*
     return values;
 }
 void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
+        if(image.spectralMode && image.instrumentMode) throw std::runtime_error("Invalid drawing mode.");
         bool source=image.sourcePcm && image.reference;
         bool stereoColors=false,explicitColors=false;
         if(!image.timbre.empty()) for(auto c:image.timbre) {stereoColors|=c.left+c.right>0;explicitColors|=c.triangleDensity>=0;}
@@ -92,7 +93,7 @@ void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
         u32(out,image.sourceOffset);u32(out,source?image.sourceEnd:0);
         u32(out,source?uint32_t(image.sourcePcm->size()):0);u32(out,source?image.reference->width:0);
         u32(out,image.phaseSeed);u32(out,std::bit_cast<uint32_t>(image.layerGain));u32(out,image.muted?1:0);
-        u32(out,uint32_t(image.layerName.size()));u32(out,uint32_t(image.layers.size()));u32(out,image.spectralMode?1:0);
+        u32(out,uint32_t(image.layerName.size()));u32(out,uint32_t(image.layers.size()));u32(out,uint32_t(image.drawingMode()));
         out.write(image.layerName.data(),std::streamsize(image.layerName.size()));
         floats(out,image.energy,true);
         if(!image.retainedGain.empty()) floats(out,image.retainedGain,false);
@@ -127,7 +128,7 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
     std::array<char,8> signature{};in.read(signature.data(),signature.size());
     if(signature!=magic) throw std::runtime_error("This file is not a Spectral Sketchbook project.");
     uint32_t format=u32(in);
-    if(format<3 || format>version) throw std::runtime_error("Unsupported project version. This build opens project versions 3 through 11.");
+    if(format<3 || format>version) throw std::runtime_error("Unsupported project version. This build opens project versions 3 through 12.");
     uint32_t sampleRate=u32(in),storedRows=u32(in);
     if(sampleRate!=Spectrogram::sampleRate || (storedRows!=Spectrogram::rows && storedRows!=Spectrogram::spectrumRows)) throw std::runtime_error("Unsupported project sample rate or pitch layout.");
     uint32_t width=u32(in),length=u32(in),flags=u32(in),offset=u32(in),end=u32(in),sourceCount=u32(in),referenceWidth=u32(in);
@@ -143,7 +144,7 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
         image.phaseSeed=u32(in);image.layerGain=std::bit_cast<float>(u32(in));auto muted=u32(in),nameSize=u32(in);childCount=u32(in);
         if(!std::isfinite(image.layerGain) || image.layerGain<0 || image.layerGain>2 || muted>1 || nameSize>128 ||
            childCount>=Spectrogram::maxLayers || (!root && childCount)) throw std::runtime_error("Invalid layer settings.");
-        if(format>=5) {auto mode=u32(in);if(mode>1) throw std::runtime_error("Invalid drawing mode.");image.spectralMode=mode!=0;}
+        if(format>=5) {auto mode=u32(in);if(mode>(format>=12?2u:1u)) throw std::runtime_error("Invalid drawing mode.");image.spectralMode=mode==1;image.instrumentMode=mode==2;}
         image.muted=muted!=0;image.layerName.resize(nameSize);in.read(image.layerName.data(),nameSize);
         if(!in) throw std::runtime_error("Incomplete layer name.");
     }

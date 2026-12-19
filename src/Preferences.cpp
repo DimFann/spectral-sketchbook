@@ -63,12 +63,27 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="draw.softness") number(value,p.drawBrush.softness,0,2);
         else if(key=="draw.pressure_opacity") boolean(value,p.drawBrush.pressureOpacity);
         else if(key=="draw.random_phase") boolean(value,p.drawBrush.randomPhase);
+        else if(key=="instrument.preset") integer(value,p.drawBrush.instrument.preset,0,instrumentCount-1);
+        else if(key=="instrument.attack") number(value,p.drawBrush.instrument.attack,.001f,2);
+        else if(key=="instrument.release") number(value,p.drawBrush.instrument.release,.01f,4);
+        else if(key=="instrument.brightness") number(value,p.drawBrush.instrument.brightness,0,1);
+        else if(key=="instrument.decay") number(value,p.drawBrush.instrument.decay,.02f,4);
+        else if(key=="instrument.punch") number(value,p.drawBrush.instrument.punch,0,1);
+        else if(key=="instrument.click") number(value,p.drawBrush.instrument.click,0,1);
+        else if(key=="instrument.noise") number(value,p.drawBrush.instrument.noise,0,1);
+        else if(key=="instrument.metal") number(value,p.drawBrush.instrument.metal,0,1);
+        else if(key=="instrument.spread") number(value,p.drawBrush.instrument.spread,.002f,.04f);
+        else if(key=="instrument.character") number(value,p.drawBrush.instrument.character,0,1);
+        else if(key=="instrument.vibrato") number(value,p.drawBrush.instrument.vibrato,0,1);
+        else if(key=="instrument.detune") number(value,p.drawBrush.instrument.detune,0,1);
+        else if(key=="instrument.drive") number(value,p.drawBrush.instrument.drive,0,1);
         else if(key=="ui.suppress_mode_conversion_warning") boolean(value,p.suppressConversionWarning);
         else if(key=="ui.undo_steps") integer(value,p.undoSteps,EditHistory::minimumLimit,EditHistory::maximumLimit);
         else if(key=="ui.show_brush_panel") boolean(value,p.showBrushPanel);
         else if(key=="ui.show_waveform_panel") boolean(value,p.showWaveformPanel);
         else if(key=="ui.show_layers_panel") boolean(value,p.showLayersPanel);
         else if(key=="view.spectrum_mode") boolean(value,p.spectrumMode);
+        else if(key=="view.instrument_mode") boolean(value,p.instrumentMode);
         else if(key=="view.show_spectrogram") boolean(value,p.showSpectrogram);
         else if(key=="draw.wave_r") number(value,p.drawBrush.wave.r,0,1);
         else if(key=="draw.wave_g") number(value,p.drawBrush.wave.g,0,1);
@@ -112,6 +127,7 @@ Preferences Preferences::load(const std::filesystem::path& path) {
     if(p.drawBrush.wave.triangleDensity<0) p.drawBrush.wave.triangleDensity=-1;
     float waveTotal=p.drawBrush.wave.total();
     if(waveTotal<=0 || std::abs(waveTotal-1)>.000001f) p.drawBrush.wave=p.drawBrush.wave.normalized();
+    if(p.spectrumMode) p.instrumentMode=false;
     PitchViewport view;view.linear=p.spectrumMode;view.zoom=std::clamp(p.pitchZoom,PitchViewport::minZoom,view.maximumZoom());view.bottom=p.pitchBottom;view.scroll(0);p.pitchBottom=view.bottom;p.pitchZoom=view.zoom;
     return p;
 }
@@ -133,12 +149,27 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"draw.softness="<<drawBrush.softness<<'\n'
        <<"draw.pressure_opacity="<<drawBrush.pressureOpacity<<'\n'
        <<"draw.random_phase="<<drawBrush.randomPhase<<'\n'
+       <<"instrument.preset="<<drawBrush.instrument.preset<<'\n'
+       <<"instrument.attack="<<drawBrush.instrument.attack<<'\n'
+       <<"instrument.release="<<drawBrush.instrument.release<<'\n'
+       <<"instrument.brightness="<<drawBrush.instrument.brightness<<'\n'
+       <<"instrument.decay="<<drawBrush.instrument.decay<<'\n'
+       <<"instrument.punch="<<drawBrush.instrument.punch<<'\n'
+       <<"instrument.click="<<drawBrush.instrument.click<<'\n'
+       <<"instrument.noise="<<drawBrush.instrument.noise<<'\n'
+       <<"instrument.metal="<<drawBrush.instrument.metal<<'\n'
+       <<"instrument.spread="<<drawBrush.instrument.spread<<'\n'
+       <<"instrument.character="<<drawBrush.instrument.character<<'\n'
+       <<"instrument.vibrato="<<drawBrush.instrument.vibrato<<'\n'
+       <<"instrument.detune="<<drawBrush.instrument.detune<<'\n'
+       <<"instrument.drive="<<drawBrush.instrument.drive<<'\n'
        <<"ui.suppress_mode_conversion_warning="<<suppressConversionWarning<<'\n'
        <<"ui.undo_steps="<<undoSteps<<'\n'
        <<"ui.show_brush_panel="<<showBrushPanel<<'\n'
        <<"ui.show_waveform_panel="<<showWaveformPanel<<'\n'
        <<"ui.show_layers_panel="<<showLayersPanel<<'\n'
        <<"view.spectrum_mode="<<spectrumMode<<'\n'
+       <<"view.instrument_mode="<<instrumentMode<<'\n'
        <<"view.show_spectrogram="<<showSpectrogram<<'\n'
        <<"draw.wave_r="<<drawBrush.wave.r<<'\n'<<"draw.wave_g="<<drawBrush.wave.g<<'\n'<<"draw.wave_b="<<drawBrush.wave.b<<'\n'
        <<"eraser.radius="<<eraserBrush.radius<<'\n'

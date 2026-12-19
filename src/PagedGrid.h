@@ -34,6 +34,12 @@ public:
     size_t size() const {return count;}
     bool empty() const {return count==0;}
     bool shares(const PagedGrid& other) const {return (!count && !other.count) || (count==other.count && columns==other.columns && defaultValue==other.defaultValue && storage==other.storage);}
+    // Number of cells that can be skipped without reading values when comparing
+    // snapshots. Different strides fall back to the caller's logical row scan.
+    size_t sharedSpan(const PagedGrid& other,size_t index) const {
+        if(!columns || columns!=other.columns || defaultValue!=other.defaultValue || index>=count || index>=other.count || page(index)!=other.page(index)) return 0;
+        return std::min({pageSize-index%columns%pageSize,columns-index%columns,std::min(count,other.count)-index});
+    }
     bool has(size_t index) const {auto* p=page(index);return p && p->written[(index%columns)%pageSize];}
     const T& operator[](size_t index) const {auto* p=page(index);return p?p->values[(index%columns)%pageSize]:defaultValue;}
     T& operator[](size_t index) {

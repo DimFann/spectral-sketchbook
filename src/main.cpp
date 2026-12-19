@@ -29,6 +29,7 @@
 #include "ToolToolbar.h"
 #include "LayerIcons.h"
 #include "ProjectIO.h"
+#include "SampleDump.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
@@ -629,6 +630,16 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     ImGui::GetIO().ConfigFlags|=ImGuiConfigFlags_DockingEnable;
     const std::string layoutPath=preferencesPath.empty()?std::string{}:fileText(preferencesPath.parent_path()/"layout.ini");
     ImGui::GetIO().IniFilename=layoutPath.empty()?nullptr:layoutPath.c_str();
+    if(!layoutPath.empty()) {
+        ImGui::LoadIniSettingsFromDisk(layoutPath.c_str());
+        auto* old=ImGui::FindWindowSettingsByID(ImHashStr("Brush"));
+        if(old && !ImGui::FindWindowSettingsByID(ImHashStr("Brush###Brush"))) {
+            auto saved=*old;
+            auto* migrated=ImGui::CreateNewWindowSettings("Brush###Brush");
+            auto id=migrated->ID;*migrated=saved;migrated->ID=id;
+            ImGui::MarkIniSettingsDirty();
+        }
+    }
     ImGui_ImplSDL3_InitForSDLRenderer(window,renderer);ImGui_ImplSDLRenderer3_Init(renderer);
     SDL_Texture* texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,Spectrogram::columns,Spectrogram::rows);
     if(!texture) {SDL_Log("%s",SDL_GetError());return 1;}
@@ -646,7 +657,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     int result=0;
     {
     Spectrogram image; AudioEngine audio;SpectrumView spectrumView;LayerIcons layerIcons(renderer);BrushPanMask brushPanMask(renderer);
-    image.setSpectralMode(savedPreferences.spectrumMode);
+    image.setDrawingMode(savedPreferences.spectrumMode?1:savedPreferences.instrumentMode?2:0);
     Brush drawBrush=savedPreferences.drawBrush,eraserBrush=savedPreferences.eraserBrush;
     activeColorVision=savedPreferences.colorVision;
     BarrelPicker barrelPicker;barrelPicker.rotation=savedPreferences.pickerRotation;barrelPicker.snapNearest=savedPreferences.pickerSnapNearest;barrelPicker.freeSpin=savedPreferences.pickerFreeSpin;
@@ -719,7 +730,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         next.selectTool=selectTool;next.lassoTool=lassoTool;next.showToolsPanel=showToolsPanel;next.toolHotkeys=toolHotkeys;
         next.toolsEdge=toolToolbar.edge;next.toolsX=toolToolbar.floatingPos.x;next.toolsY=toolToolbar.floatingPos.y;
         next.volume=audio.gain;next.loop=audio.loop;next.pitchBottom=pointer.view.bottom;
-        next.showSpectrogram=showSpectrogram;next.spectrumMode=pointer.view.linear;next.suppressConversionWarning=suppressConversionWarning;
+        next.showSpectrogram=showSpectrogram;next.spectrumMode=pointer.view.linear;next.instrumentMode=image.selected().instrumentMode;next.suppressConversionWarning=suppressConversionWarning;
         next.undoSteps=pointer.history.limit();next.showBrushPanel=showBrushPanel;next.showLayersPanel=showLayersPanel;next.showWaveformPanel=showWaveformPanel;
         next.pitchZoom=pointer.view.zoom;
         next.timeStart=pointer.time.start;
@@ -740,8 +751,9 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     uint64_t renamingLayer=0,revealedLayer=0;bool focusLayerName=false;std::array<char,129> layerNameDraft{};
     std::array<Rect,5> toolControls;
     std::array<Rect,Spectrogram::maxLayers> layerTitleControls,layerMuteControls,layerVolumeControls,layerCardControls,layerVisibilityControls;
-    Rect brushPreviewControl;
-    Rect viewMenuControl;
+    Rect brushPreviewControl,instrumentModeOption,instrumentPresetControl;
+    std::array<Rect,instrumentCount> instrumentPresetOptions;
+    Rect viewMenuControl,debugMenuControl,dumpSampleValuesControl;
     Rect colorPickerControl,waveformControl,barrelKnobControl,barrelSnapControl,barrelSpinControl,layerAddControl,layerRemoveControl,layerMuteControl,phaseControl,spectrogramControl;
     std::array<Rect,MusicalGrid::meters.size()> meterOptions;
     std::vector<float> smokePainted;
@@ -765,6 +777,9 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     if(!running) {SDL_Log("Could not create embedded layer icon textures: %s",SDL_GetError());result=1;}
     SDL_Process* encoder=nullptr;
     FilePicker picker;std::future<ImportResult> importJob;
+    std::future<SampleDumpResult> sampleDumpJob;
+    std::shared_ptr<ImportControl> sampleDumpControl;
+    std::filesystem::path sampleDumpPath;
     std::shared_ptr<ImportControl> importControl;
     std::string importName;bool resumeAfterImport=false,importIsProject=false,exitAfterImport=false;
     std::filesystem::path projectFile;
@@ -772,7 +787,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     DocumentAction pendingAction=DocumentAction::None;
     std::string pendingOpenPath,titleCache;
     bool saveThenContinue=false;
-    std::optional<bool> pendingDrawingMode;
+    std::optional<int> pendingDrawingMode;
     int conversionLayer=0;
     bool conversionDontShowDraft=false;
     std::future<ProjectResult> conversionJob;
@@ -872,17 +887,17 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         }
         selected.droppedAt.reset();
     };
-    auto applyDrawingMode=[&](int index,bool spectral) {
-        if(floating.active() || pointer.paintBusy() || editingBusy() || index<0 || index>=image.layerCount() || image.layer(index).spectralMode==spectral) return;
+    auto applyDrawingMode=[&](int index,int mode) {
+        if(floating.active() || pointer.paintBusy() || editingBusy() || index<0 || index>=image.layerCount() || image.layer(index).drawingMode()==mode) return;
         pointer.finish(audio,image);pointer.down=false;pointer.spaceHeld=false;
         conversionJobLayer=index;conversionControl=std::make_shared<ImportControl>();conversionProgressVisible=false;
         status="Converting drawing mode...";
         // Document writes are blocked until this worker completes. Copy the
         // isolated layer on the worker too, so large snapshots don't stall UI.
-        conversionJob=std::async(std::launch::async,[source=&image.layer(index),spectral,control=conversionControl] {
+        conversionJob=std::async(std::launch::async,[source=&image.layer(index),mode,control=conversionControl] {
             try {
                 control->checkpoint();Spectrogram converted=*source;converted.layers.clear();
-                converted.setSpectralMode(spectral,control.get());control->checkpoint();
+                converted.setDrawingMode(mode,control.get());control->checkpoint();
                 return ProjectResult{std::move(converted),{}};
             } catch(const ImportCancelled&) {return ProjectResult{{},{},true};}
               catch(const std::exception& error) {return ProjectResult{{},error.what()};}
@@ -969,6 +984,18 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         encoder=SDL_CreateProcess(args,false);
         status=encoder?"Encoding MP3 at 320 kbps...":"MP3 export needs FFmpeg on PATH.";
         if(!encoder) {std::error_code ec;std::filesystem::remove(encoderTemp,ec);encoderTemp.clear();}
+    };
+    auto startSampleDump=[&](std::filesystem::path path) {
+        if(sampleDumpJob.valid()) return;
+        // Never let a diagnostic text export overwrite a selected .ssk file.
+        if(path.extension()!=".txt") path+=".txt";
+        pointer.finish(audio,image);
+        SampleDumpContext context{fileText(projectFile),status,!image.sameSnapshot(savedImage),floating.active(),audio.documentRevision(),audio.renderedCount(),audio.samples()};
+        auto snapshot=deferredShared<const Spectrogram>(image);
+        sampleDumpPath=path;sampleDumpControl=std::make_shared<ImportControl>();status="Dumping sample values...";
+        sampleDumpJob=std::async(std::launch::async,[path,snapshot=std::move(snapshot),context=std::move(context),control=sampleDumpControl] {
+            return dumpSampleValues(path,*snapshot,context,control.get());
+        });
     };
     auto shortcut=[&](const SDL_Event& e) {
         if(e.type==SDL_EVENT_KEY_UP && e.key.key==SDLK_SPACE && pointer.spaceHeld) {
@@ -1577,7 +1604,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     auto* window=ImGui::FindWindowByName(name);
                     return window->DockNode && window->DockNode->TabBar?window->DockNode->TabBar->BarRect.Max.y:window->Pos.y+window->TitleBarHeight;
                 };
-                verify(brushPreviewControl.min.y>=headerBottom("Brush")+8 && colorPickerControl.min.y>=headerBottom("Waveform")+8 && layerCardControls[0].min.y>=headerBottom("Layers")+8,
+                verify(brushPreviewControl.min.y>=headerBottom("Brush###Brush")+8 && colorPickerControl.min.y>=headerBottom("Waveform")+8 && layerCardControls[0].min.y>=headerBottom("Layers")+8,
                        "Every dock panel must leave a margin below its header");
                 smokeBeforeTimbre=image;useMouse();
             }
@@ -1838,11 +1865,19 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     startImport(choice->path,true);
                 } else if(choice->action==FileAction::SaveProject) {
                     saveNow(filePath(choice->path));
+                } else if(choice->action==FileAction::DumpSampleValues) {
+                    startSampleDump(filePath(choice->path));
                 } else exportAudio(*choice);
             }
             if((!choice->error.empty() || choice->path.empty()) && choice->action==FileAction::SaveProject) {
                 saveThenContinue=false;pendingAction=DocumentAction::None;pendingOpenPath.clear();
             }
+        }
+        if(sampleDumpJob.valid() && sampleDumpJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            auto dumped=sampleDumpJob.get();
+            if(dumped.cancelled) status="Sample dump cancelled.";
+            else if(!dumped.success) status="Sample dump failed: "+dumped.error;
+            else status="Sample values dumped to "+fileText(sampleDumpPath)+" ("+std::to_string(dumped.invalidValues)+" flagged values).";
         }
         if(conversionProgressVisible && conversionJob.valid() && conversionJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             auto converted=conversionJob.get();
@@ -1882,7 +1917,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 image=std::move(*imported.image);
                 if(importIsProject) {pointer.history=EditHistory{pointer.history.limit()};projectFile=filePath(importName);savedImage=image;status="Project opened.";}
                 else {pointer.history.commit(image);status="Imported audio. Draw or erase to edit.";}
-                audio.installImport(std::move(imported.audio),std::move(imported.rightAudio));pointer.time.start=0;
+                audio.installImport(std::move(imported.audio),std::move(imported.rightAudio),std::move(imported.caches));pointer.time.start=0;
                 if(smoke && !importIsProject && smokeBeforeCancel) {SDL_Log("Smoke import completed before Cancel was handled");result=8;running=false;}
                 if(smoke && !importIsProject && smokeBeforeDrop && !smokeDropVerified) {
                     bool ok=image.lengthSamples==smokeBeforeDrop->lengthSamples &&
@@ -1913,7 +1948,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             SDL_Event focus{};focus.type=SDL_EVENT_WINDOW_FOCUS_GAINED;dispatch(focus);
         }
         if(smoke && smokeModesVerified && smokeLayersVerified && smokeProjectVerified && !audio.rendering && !smokeDockVerified) {
-            auto* panel=ImGui::FindWindowByName("Brush");
+            auto* panel=ImGui::FindWindowByName("Brush###Brush");
             auto sendMouse=[&](SDL_EventType type,ImVec2 point) {
                 SDL_Event e{};e.type=type;
                 if(type==SDL_EVENT_MOUSE_MOTION) {e.motion.windowID=SDL_GetWindowID(window);e.motion.x=point.x;e.motion.y=point.y;}
@@ -2483,8 +2518,71 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                         if(edge==2 || edge==3 || edge==-1) if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {
                             SDL_SaveBMP(shot,edge==2?"smoke-toolbar-top.bmp":edge==3?"smoke-toolbar-bottom.bmp":"smoke-toolbar-floating.bmp");SDL_DestroySurface(shot);
                         }
-                        if(move==int(edges.size())-1) smokeDockVerified=true;
+                        // Instrument checks below finish the smoke run.
                     }
+                }
+            }
+            static std::optional<Spectrogram> beforeInstrumentSmoke;
+            static std::vector<float> beforeInstrumentLeft,beforeInstrumentRight;
+            static ImVec2 instrumentDrawPoint;
+            if(smokeDockStage==644) {
+                beforeInstrumentSmoke=image;beforeInstrumentLeft=synthesize(image,nullptr,-1);beforeInstrumentRight=synthesize(image,nullptr,1);
+                suppressConversionWarning=false;sendMouse(SDL_EVENT_MOUSE_MOTION,centerOf(modeControl));
+            }
+            if(smokeDockStage==645 || smokeDockStage==654) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(modeControl));
+            if(smokeDockStage==646 || smokeDockStage==655) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(modeControl));
+            if(smokeDockStage==648 || smokeDockStage==657) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(instrumentModeOption));
+            if(smokeDockStage==649 || smokeDockStage==658) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(instrumentModeOption));
+            if(smokeDockStage==651) {
+                selectionCheck(pendingDrawingMode && *pendingDrawingMode==2 && image==*beforeInstrumentSmoke,"Instrument selection must retain the conversion warning and defer changes");
+                sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(conversionCancelControl));
+            }
+            if(smokeDockStage==652) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(conversionCancelControl));
+            if(smokeDockStage==653) selectionCheck(!pendingDrawingMode && image==*beforeInstrumentSmoke,"Cancelling Instrument mode must preserve document and sound");
+            if(smokeDockStage==660) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(conversionOkControl));
+            if(smokeDockStage==661) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(conversionOkControl));
+            if(smokeDockStage==663) {
+                if(conversionJob.valid()) --smokeDockStage;
+                else {
+                    auto* instrumentPanel=ImGui::FindWindowByName("Instrument###Brush");
+                    selectionCheck(image.selected().instrumentMode && instrumentPanel && std::string_view(instrumentPanel->Name)=="Instrument###Brush","Instrument mode must rename the same docked panel");
+                    selectionCheck(synthesize(image,nullptr,-1)==beforeInstrumentLeft && synthesize(image,nullptr,1)==beforeInstrumentRight,"GUI Instrument conversion must preserve exact stereo audio");
+                }
+            }
+            if(smokeDockStage==665) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(instrumentPresetControl));
+            if(smokeDockStage==666) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(instrumentPresetControl));
+            if(smokeDockStage==668) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(instrumentPresetOptions[1]));
+            if(smokeDockStage==669) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(instrumentPresetOptions[1]));
+            if(smokeDockStage==671) {
+                selectionCheck(drawBrush.instrument.preset==1 && drawBrush.wave.weights().sine>.99f,"Instrument dropdown must load the Kick preset and waveform");
+                chooseTool(1);pointer.view.reset();pointer.time.start=0;pointer.time.zoom=1;
+                instrumentDrawPoint={canvas.min.x+canvas.w()*.25f,canvas.min.y+pointer.view.normalizedY(float(Spectrogram::rowForFrequency(55)))*canvas.h()};
+                sendMouse(SDL_EVENT_MOUSE_MOTION,instrumentDrawPoint);
+            }
+            if(smokeDockStage==673) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,instrumentDrawPoint);
+            if(smokeDockStage==675) sendMouse(SDL_EVENT_MOUSE_MOTION,{instrumentDrawPoint.x+30,instrumentDrawPoint.y});
+            if(smokeDockStage==677) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,{instrumentDrawPoint.x+30,instrumentDrawPoint.y});
+            if(smokeDockStage==679) {
+                if(pointer.paintBusy()) --smokeDockStage;
+                else {
+                    selectionCheck(image!=*beforeInstrumentSmoke && image.selected().instrumentMode,"Native instrument gesture must retain a generated voice");
+                    if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-instrument.bmp");SDL_DestroySurface(shot);}
+                    selectionKey(SDLK_Z);selectionCheck(synthesize(image,nullptr,-1)==beforeInstrumentLeft,"Instrument gesture must Undo in one step");
+                    selectionKey(SDLK_Y);
+                }
+            }
+            static std::optional<Spectrogram> beforeSampleDumpSmoke;
+            if(smokeDockStage==680) beforeSampleDumpSmoke=image;
+            if(smokeDockStage==681) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(debugMenuControl));
+            if(smokeDockStage==682) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(debugMenuControl));
+            if(smokeDockStage==684) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(dumpSampleValuesControl));
+            if(smokeDockStage==685) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(dumpSampleValuesControl));
+            if(smokeDockStage==689) {
+                if(sampleDumpJob.valid()) --smokeDockStage;
+                else {
+                    selectionCheck(std::filesystem::exists("smoke-sample-values.txt") && status.find("Sample values dumped to ")==0,"Debug menu must finish an asynchronous sample-values export");
+                    selectionCheck(image.sameSnapshot(*beforeSampleDumpSmoke),"Diagnostic export must leave the unsaved document unchanged");
+                    smokeDockVerified=true;
                 }
             }
             ++smokeDockStage;
@@ -2578,9 +2676,23 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::Separator();
                 ImGui::MenuItem("Tools panel",nullptr,&showToolsPanel);
                 ImGui::MenuItem("Waveform panel",nullptr,&showWaveformPanel);
-                ImGui::MenuItem("Brush panel",nullptr,&showBrushPanel);
+                ImGui::MenuItem(image.selected().instrumentMode?"Instrument panel":"Brush panel",nullptr,&showBrushPanel);
                 ImGui::MenuItem("Layers panel",nullptr,&showLayersPanel);
                 if(ImGui::MenuItem("Reset panel layout")) {resetDockLayout=true;toolToolbar.edge=0;showToolsPanel=showBrushPanel=showLayersPanel=showWaveformPanel=true;}
+                ImGui::EndMenu();
+            }
+            bool debugOpen=ImGui::BeginMenu("Debug");
+            debugMenuControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+            if(debugOpen) {
+                if(ImGui::MenuItem("Dump Sample Values",nullptr,false,!sampleDumpJob.valid())) {
+                    if(smoke) startSampleDump("smoke-sample-values.txt");
+                    else picker.show(window,FileAction::DumpSampleValues);
+                }
+                dumpSampleValuesControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(sampleDumpJob.valid()) {
+                    ImGui::ProgressBar(sampleDumpControl->progress,{180,0},"Dumping sample values...");
+                    if(ImGui::MenuItem("Cancel Sample Dump")) sampleDumpControl->cancelRequested=true;
+                }
                 ImGui::EndMenu();
             }
             ImGui::Separator();
@@ -2646,14 +2758,14 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::DockBuilderSplitNode(rightDock,ImGuiDir_Up,.39f,&waveformDock,&lowerDock);
             ImGui::DockBuilderSplitNode(lowerDock,ImGuiDir_Up,.46f,&brushDock,&layersDock);
             ImGui::DockBuilderDockWindow("Canvas",centerDock);
-            ImGui::DockBuilderDockWindow("Brush",brushDock);
+            ImGui::DockBuilderDockWindow("Brush###Brush",brushDock);
             ImGui::DockBuilderDockWindow("Waveform",waveformDock);
             ImGui::DockBuilderDockWindow("Layers",layersDock);
             ImGui::DockBuilderGetNode(centerDock)->LocalFlags|=ImGuiDockNodeFlags_NoTabBar|ImGuiDockNodeFlags_NoDockingOverMe;
             ImGui::DockBuilderFinish(dockspace);
         }
         if(showWaveformPanel && !ImGui::FindWindowByName("Waveform") && !ImGui::FindWindowSettingsByID(ImHashStr("Waveform"))) {
-            auto* settings=ImGui::FindWindowSettingsByID(ImHashStr("Brush"));
+            auto* settings=ImGui::FindWindowSettingsByID(ImHashStr("Brush###Brush"));
             ImGuiID target=settings && settings->DockId?settings->DockId:dockspace;
             if(ImGui::DockBuilderGetNode(target)) {
                 ImGuiID waveformDock=0,remainder=0;
@@ -2665,17 +2777,65 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         ImGui::DockSpaceOverViewport(dockspace,&panelViewport);
         if(showBrushPanel) {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,4});ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,2});
-            ImGui::SetNextWindowSizeConstraints({180,160},{FLT_MAX,FLT_MAX});
-            if(ImGui::Begin("Brush",&showBrushPanel)) {
+            ImGui::SetNextWindowSizeConstraints({180,image.selected().instrumentMode?280.0f:160.0f},{FLT_MAX,FLT_MAX});
+            if(ImGui::Begin(image.selected().instrumentMode?"Instrument###Brush":"Brush###Brush",&showBrushPanel)) {
                 ImGui::Dummy({0,6});
                 ImGui::BeginChild("##brush-contents",{0,0});
                 ImGui::BeginDisabled(pointer.paintBusy() || editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
                 auto& brush=activeBrush();
+                auto instrumentTip=[&](const char* text) {
+                    if(image.selected().instrumentMode && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                        ImGui::BeginTooltip();ImGui::PushTextWrapPos(ImGui::GetFontSize()*28);
+                        ImGui::TextUnformatted(text);ImGui::PopTextWrapPos();ImGui::EndTooltip();
+                    }
+                };
+                if(image.selected().instrumentMode) {
+                    auto& instrument=drawBrush.instrument;
+                    ImGui::TextUnformatted("Instrument (WIP)");
+                    ImGui::SetNextItemWidth(-1);
+                    bool presetOpen=ImGui::BeginCombo("##instrument",instrumentInfo(instrument.preset).name,ImGuiComboFlags_HeightLargest);
+                    instrumentPresetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                    if(!presetOpen) instrumentTip("Choose the sound played by new gestures. Selecting a preset loads its sound controls and default waveform, keeping stereo pan. Existing paint keeps its sound. Drums trigger once per gesture; sustained instruments follow its drawn duration.");
+                    if(presetOpen) {
+                        constexpr std::array order={0,2,8,9,10,11,1,5,6,3,4,7,12,13,14};
+                        std::string_view category;
+                        for(int i:order) {
+                            const auto& info=instrumentInfo(i);
+                            if(category!=info.category) {category=info.category;ImGui::SeparatorText(info.category);}
+                            if(ImGui::Selectable(info.name,instrument.preset==i)) {
+                                instrument=InstrumentSettings::defaults(i);
+                                drawBrush.wave=instrumentDefaultWave(i,drawBrush.wave.pan());
+                            }
+                            instrumentPresetOptions[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                            instrumentTip(info.description);
+                        }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::TextWrapped(instrumentInfo(instrument.preset).sustained?"Draw to hold a note; height sets pitch.":"One gesture, one hit. Decay sets the tail.");
+                    float labelWidth=0;
+                    for(const auto& option:instrumentControls(instrument.preset)) labelWidth=std::max(labelWidth,ImGui::CalcTextSize(option.label).x);
+                    for(const auto& option:instrumentControls(instrument.preset)) {
+                        ImGui::SetNextItemWidth(std::max(40.0f,ImGui::GetContentRegionAvail().x-labelWidth-12));
+                        ImGui::SliderFloat(option.label,&(instrument.*option.value),option.minimum,option.maximum,option.format);
+                        instrumentTip(option.tooltip);
+                    }
+                    ImGui::TextWrapped("Barrel: tonal waveform and pan. New strokes only.");
+                    if(instrument.preset==int(InstrumentKind::Wind)) ImGui::TextWrapped("Reed: flute > clarinet > sax-like.");
+                    if(instrument.preset==int(InstrumentKind::Brass)) ImGui::TextWrapped("Bite: horn > trombone > trumpet-like.");
+                    ImGui::Separator();
+                }
+                bool showShape=!image.selected().instrumentMode || ImGui::CollapsingHeader("Brush shape / eraser");
+                instrumentTip("Show brush Size and Hardness. In Instrument mode they shape spectral erasing; instrument drawing always follows the stroke center as one voice.");
+                if(showShape) {
+                if(image.selected().instrumentMode) ImGui::TextWrapped("Size and Hardness shape the eraser. Drawing follows the stroke center.");
                 // Compact shape swatch; the canvas predictor below also includes grid/compositing.
                 ImVec2 preview=ImGui::GetCursorScreenPos();
                 ImGui::InvisibleButton("Brush preview",{72,72});
                 brushPreviewControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+Alt+drag: size / Ctrl+drag: hardness\nAlt+press: sample waveform and pan\nWheel: pitch / Shift+wheel: time\n%s",audio.rendering?"Rendering sound...":"Audio ready");
+                if(ImGui::IsItemHovered()) {
+                    if(image.selected().instrumentMode) ImGui::SetTooltip("Shows the brush/eraser shape and input pressure. Instrument drawing uses one center pitch; this footprint shapes Erase only. Ctrl+Alt+drag adjusts size; Ctrl+drag adjusts hardness.");
+                    else ImGui::SetTooltip("Ctrl+Alt+drag: size / Ctrl+drag: hardness\nAlt+press: sample waveform and pan\nWheel: pitch / Shift+wheel: time\n%s",audio.rendering?"Rendering sound...":"Audio ready");
+                }
                 auto* previewDraw=ImGui::GetWindowDrawList();
                 previewDraw->AddRectFilled(preview,{preview.x+72,preview.y+72},IM_COL32(14,21,33,255),5);
                 previewDraw->AddRect({preview.x+.5f,preview.y+.5f},{preview.x+71.5f,preview.y+71.5f},IM_COL32(94,128,150,180),5);
@@ -2693,18 +2853,24 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::TextDisabled("BRUSH PREVIEW\nSize: %.0f px\nHardness: %.0f%%\nPressure: %.0f%%\nInput: %s",brush.radius*2,brush.hardness()*100,pointer.pressure*100,pointer.pen?"Pen":"Mouse");
                 ImGui::PopFont();
                 ImGui::Separator();
+                ImGui::BeginDisabled(image.selected().instrumentMode && !eraseTool);
                 ImGui::SetNextItemWidth(std::min(140.0f,ImGui::GetContentRegionAvail().x-65));float diameter=brush.radius*2;
                 if(ImGui::SliderFloat("Size",&diameter,1,1024,"%.0f px")) brush.radius=diameter*.5f;
                 radiusControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                instrumentTip("Diameter of the spectral eraser in screen pixels. Larger sizes remove a wider region in time and pitch. This does not thicken an instrument voice; switch to Erase to use it.");
                 ImGui::SetNextItemWidth(std::min(140.0f,ImGui::GetContentRegionAvail().x-65));float hardness=brush.hardness();
                 if(ImGui::SliderFloat("Hardness",&hardness,0,1,"%.2f")) brush.setHardness(hardness);
+                instrumentTip("How sharply the eraser ends at its edge. Low values feather the removal gradually; high values remove more evenly up to a sharper boundary. Instrument drawing does not use brush hardness.");
+                ImGui::EndDisabled();
+                }
                 float opacityRowWidth=ImGui::GetContentRegionAvail().x;
                 if(ImGui::Checkbox("Erase",&eraseTool)) chooseTool(eraseTool?2:1);
+                instrumentTip("Switch between adding a new instrument voice and removing existing sound. Erase acts on the sound's actual frequencies, using Size and Hardness. Undo restores an erased voice exactly.");
                 if(opacityRowWidth>=260) ImGui::SameLine();
                 auto& opacityBrush=activeBrush();
                 if(ImGui::Checkbox(opacityRowWidth>=260?"Pressure controls Opacity":"Pressure Opacity",&opacityBrush.pressureOpacity)) pointer.finish(audio,image);
                 pressureControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Pen pressure controls opacity and volume. Mouse pressure is 100%%.");
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("When enabled, pressing the pen harder makes a new voice louder or removes more sound while erasing. Disable for full strength regardless of pressure. Mouse pressure is always 100%%. Existing voices do not change.");
                 ImGui::EndDisabled();
                 ImGui::EndChild();
             }
@@ -2721,7 +2887,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{ImGui::GetStyle().FramePadding.x,3});
                 if(ImGui::Checkbox(ImGui::GetContentRegionAvail().x>=180?"Randomize Phase":"Random Phase",&drawBrush.randomPhase)) pointer.finish(audio,image);
                 phaseControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Give each new stroke its own stable random phases. Existing paint and audio stay unchanged. Applies in Notes and Spectrum modes.");
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Give each new stroke its own stable random phases and, for noisy instruments, noise pattern. Once drawn, a stroke replays exactly the same way. Existing paint and audio stay unchanged. Applies in all drawing modes.");
                 ImGui::PopStyleVar();
                 ImGui::EndDisabled();
                 ImGui::EndChild();
@@ -2818,7 +2984,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                         for(int i=0;i<image.layerCount();++i) exists|=image.layer(i).layerName==layer.layerName;
                         if(!exists) break;
                     }
-                    layer.setSpectralMode(image.selected().spectralMode);layer.lengthSamples=image.mixedLength();
+                    layer.setDrawingMode(image.selected().drawingMode());layer.lengthSamples=image.mixedLength();
                     image.layers.push_back(std::move(layer));image.selectedLayer=int(image.layers.size());
                     if(pointer.history.commit(image)) audio.requestRender(image);
                 }
@@ -2898,24 +3064,26 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             else spectrumView.request(audio.samples());
         }
         ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Mode");ImGui::SameLine();ImGui::SetNextItemWidth(modeWidth);
-        int drawingMode=image.selected().spectralMode?1:0;
+        constexpr const char* modeNames[]={"Notes (Logarithmic)","Spectrum (Linear)","Instrument (WIP)"};
+        int drawingMode=image.selected().drawingMode();
         ImGui::BeginDisabled(floating.active());
-        bool modeOpen=ImGui::BeginCombo("##mode",drawingMode?"Spectrum (Linear)":"Notes (Logarithmic)"),modeChanged=false;
+        bool modeOpen=ImGui::BeginCombo("##mode",modeNames[drawingMode]),modeChanged=false;
         modeControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
         if(modeOpen) {
-            for(int i=0;i<2;++i) {
-                if(ImGui::Selectable(i?"Spectrum (Linear)":"Notes (Logarithmic)",drawingMode==i)) {drawingMode=i;modeChanged=true;}
+            for(int i=0;i<3;++i) {
+                if(ImGui::Selectable(modeNames[i],drawingMode==i)) {drawingMode=i;modeChanged=true;}
                 if(i==1) spectrumModeOption={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                if(i==2) instrumentModeOption={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
             }
             ImGui::EndCombo();
         }
         ImGui::EndDisabled();
-        if(modeChanged && (drawingMode==1)!=image.selected().spectralMode) {
+        if(modeChanged && drawingMode!=image.selected().drawingMode()) {
             pointer.finish(audio,image);
-            if(suppressConversionWarning) applyDrawingMode(image.selectedLayer,drawingMode==1);
-            else {conversionLayer=image.selectedLayer;pendingDrawingMode=drawingMode==1;conversionDontShowDraft=false;}
+            if(suppressConversionWarning) applyDrawingMode(image.selectedLayer,drawingMode);
+            else {conversionLayer=image.selectedLayer;pendingDrawingMode=drawingMode;conversionDontShowDraft=false;}
         }
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Notes: musical pitch scale and waveform overtones. Spectrum: linear Hz and direct FFT-bin energy, without added waveform harmonics. Existing sound is retained exactly; only new paint uses the selected mode. Undo restores the previous canvas.");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Notes: musical pitch and waveform overtones. Spectrum: linear Hz and direct energy. Instrument: one voice per gesture, with Bass/Kick/Pluck envelopes on a musical pitch scale. Existing sound is retained exactly; only new paint uses the selected mode. Undo restores the previous canvas.");
         auto spectrum=spectrumView.snapshot();
         ImGui::PopStyleVar(2);
         ImVec2 origin=ImGui::GetCursorScreenPos();
@@ -3055,7 +3223,14 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             }
             dl->PopClipRect();
         }
-        if(showStamp && !showSpectrogram) {
+        if(showStamp && image.selected().instrumentMode && !brush.erase) {
+            dl->PushClipRect(canvas.min,canvas.max,true);
+            auto c=IM_COL32(215,245,240,240);
+            dl->AddLine({stampTip.x-6,stampTip.y},{stampTip.x+6,stampTip.y},c,1.5f);
+            dl->AddLine({stampTip.x,stampTip.y-6},{stampTip.x,stampTip.y+6},c,1.5f);
+            dl->PopClipRect();
+        }
+        if(showStamp && !showSpectrogram && (!image.selected().instrumentMode || brush.erase)) {
             Uint64 cursorStart=performance?SDL_GetTicksNS():0;
             dl->PushClipRect(canvas.min,canvas.max,true);
             drawBrushCursor(dl,brushPanMask,stampTip,brush,pointer.down && !pointer.gesture.active()?pointer.pressure:1.0f,image.selected().spectralMode);
@@ -3108,7 +3283,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImVec2 tip{pointer.x,cursorY};
             ImU32 c=brush.erase?IM_COL32(255,136,140,230):ink;
             // The fill is the predicted canvas texture, not alpha-blended rings.
-            dl->AddCircle(tip,brush.radius,(c&0x00ffffff)|IM_COL32(0,0,0,145),80,1);
+            if(!image.selected().instrumentMode || brush.erase) dl->AddCircle(tip,brush.radius,(c&0x00ffffff)|IM_COL32(0,0,0,145),80,1);
             dl->AddLine({tip.x-3,tip.y},{tip.x+3,tip.y},c);dl->AddLine({tip.x,tip.y-3},{tip.x,tip.y+3},c);
         }
         dl->PopClipRect();
@@ -3322,6 +3497,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         }
         ImGui::EndDisabled();
         std::string footerStatus=audio.available()?status:"Audio unavailable: "+audio.error;
+        if(sampleDumpJob.valid()) footerStatus="Dumping sample values... "+std::to_string(int(sampleDumpControl->progress*100))+"%";
         if(selectionJob.valid()) footerStatus=std::string("Working on selection ")+"|/-\\"[(SDL_GetTicks()/150)%4];
         if(!footerStatus.empty()) {
             ImGui::SameLine();ImVec2 statusMin=ImGui::GetCursorScreenPos();
@@ -3376,7 +3552,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::SetMouseCursor(ImGuiMouseCursor_None);
         }
         if(paintToolActive && canvasInteractive && overCanvas)
-            drawCursorNote(stampTip,showStamp?brush.radius:0,canvas,view);
+            drawCursorNote(stampTip,showStamp && (!image.selected().instrumentMode || brush.erase)?brush.radius:0,canvas,view);
         if(!overCanvas) {
             if(ImGui::GetMouseCursor()==ImGuiMouseCursor_None) ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
             // Restore immediately, without waiting for the next SDL backend frame.
@@ -3398,14 +3574,14 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(ImGui::BeginPopupModal("Convert drawing mode?",nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove)) {
             if(!pendingDrawingMode) ImGui::CloseCurrentPopup();
             else {
-                ImGui::Text("Convert %s to %s mode?",image.layer(conversionLayer).layerName.c_str(),*pendingDrawingMode?"Spectrum":"Notes");
+                ImGui::Text("Convert %s to %s mode?",image.layer(conversionLayer).layerName.c_str(),*pendingDrawingMode==1?"Spectrum":*pendingDrawingMode==2?"Instrument":"Notes");
                 ImGui::Spacing();ImGui::TextWrapped("This is a visually destructive conversion. Switching back will not restore the original appearance. Existing audio is preserved exactly; new strokes use the selected mode.");
                 ImGui::TextWrapped("Undo can restore the original only while this change remains in history.");
                 ImGui::Spacing();ImGui::Checkbox("Don't show this again",&conversionDontShowDraft);
                 conversionSuppressControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Remembered when you press OK. Cancel leaves the warning enabled.");
                 if(ImGui::Button("OK",{90,0})) {
-                    bool target=*pendingDrawingMode;pendingDrawingMode.reset();
+                    int target=*pendingDrawingMode;pendingDrawingMode.reset();
                     suppressConversionWarning=conversionDontShowDraft;applyDrawingMode(conversionLayer,target);ImGui::CloseCurrentPopup();
                 }
                 conversionOkControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
@@ -3558,6 +3734,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(smoke) SDL_Delay(8);
         else if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) SDL_Delay(16);
     }
+    if(sampleDumpJob.valid()) {sampleDumpControl->cancelRequested=true;sampleDumpJob.get();}
     if(selectionJob.valid()) {selectionControl->cancelRequested=true;selectionJob.get();}
     if(conversionJob.valid()) {conversionControl->cancelRequested=true;conversionJob.get();}
     if(importJob.valid()) {importControl->cancelRequested=true;importJob.get();}

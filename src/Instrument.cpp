@@ -1,0 +1,188 @@
+#include "Instrument.h"
+#include "SpectralImport.h"
+#include "WaveOscillator.h"
+#include <numbers>
+#include <limits>
+#include <array>
+
+namespace drawdaw {
+InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+    if(input.empty()) return {};
+    auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
+    const bool sustained=instrumentInfo(settings.preset).sustained;
+    std::vector<InstrumentPoint> points(input.begin(),input.end());
+    std::stable_sort(points.begin(),points.end(),[](auto a,auto b) {return a.seconds<b.seconds;});
+    std::vector<InstrumentPoint> path;
+    for(auto point:points) {
+        if(!std::isfinite(point.seconds) || !std::isfinite(point.hz) || !std::isfinite(point.strength) || point.seconds<0) continue;
+        point.hz=std::clamp(point.hz,1.0,20000.0);point.strength=std::clamp(point.strength,0.0f,1.0f);
+        if(!path.empty() && point.seconds-path.back().seconds<1.0/Spectrogram::sampleRate) {point.strength=std::max(point.strength,path.back().strength);path.back()=point;}
+        else path.push_back(point);
+    }
+    if(path.empty() || std::none_of(path.begin(),path.end(),[](auto p){return p.strength>0;})) return {};
+    constexpr double rate=Spectrogram::sampleRate,pi=std::numbers::pi;
+    double start=path.front().seconds,held=std::max(.04,path.back().seconds-start);
+    double tail=sustained?settings.release:settings.decay;
+    double duration=sustained?held+tail:std::max(held,tail+(kind==InstrumentKind::Clap?2*settings.spread:0));
+    if((start+duration)*rate>double(std::numeric_limits<int>::max()-4096)) return {};
+    int offset=int(std::round(start*rate)),count=std::max(1,int(std::ceil(duration*rate)));
+    std::vector<float> voice(count);size_t segment=0;
+    double phase=seed?double(seed)/4294967296.0:0,secondPhase=phase,filtered=0,noiseLow=0,noiseHigh=0;
+    std::array<double,6> partialPhase{};
+    uint32_t noiseState=seed?seed:0x6d2b79f5u;
+    auto noise=[&] {noiseState^=noiseState<<13;noiseState^=noiseState>>17;noiseState^=noiseState<<5;return double(noiseState)/2147483648.0-1;};
+    auto partial=[&](int index,double hz) {
+        if(hz>=rate*.45) return 0.0;
+        double value=std::sin(2*pi*partialPhase[size_t(index)]);
+        partialPhase[size_t(index)]+=hz/rate;partialPhase[size_t(index)]-=std::floor(partialPhase[size_t(index)]);
+        return value;
+    };
+    const auto& oscillator=WaveOscillator::instance();
+    for(int i=0;i<count;++i) {
+        double t=i/rate,position=start+std::min(t,held);
+        while(segment+1<path.size() && path[segment+1].seconds<=position) ++segment;
+        auto a=path[segment],b=path[std::min(segment+1,path.size()-1)];
+        double blend=b.seconds>a.seconds?std::clamp((position-a.seconds)/(b.seconds-a.seconds),0.0,1.0):0;
+        double hz=std::exp(std::lerp(std::log(a.hz),std::log(b.hz),blend));
+        float strength=std::lerp(a.strength,b.strength,float(blend));
+        double envelope=1,cutoff=200+settings.brightness*10000;
+        if(sustained) {
+            envelope=std::min(1.0,std::min(t,held)/std::max(.001f,settings.attack));
+            if(t>held) envelope*=std::max(0.0,1-(t-held)/std::max(.005,tail));
+            if(kind==InstrumentKind::Lead || kind==InstrumentKind::Wind || kind==InstrumentKind::Brass)
+                hz*=std::exp2(settings.vibrato*35/1200.0*std::sin(2*pi*5.5*t)*(1-std::exp(-t/.15)));
+        } else {
+            double decay=std::max(.02f,settings.decay);
+            envelope=(1-std::exp(-t/.0015))*std::exp(-6*t/decay);
+            if(kind==InstrumentKind::Kick) hz*=1+settings.punch*7*std::exp(-t/.025);
+            else if(kind==InstrumentKind::Tom || kind==InstrumentKind::Snare) hz*=1+settings.punch*1.5*std::exp(-t/.025);
+            else if(kind==InstrumentKind::Pluck) cutoff=200+settings.brightness*14000*std::exp(-5*t/decay);
+        }
+        if(kind==InstrumentKind::Lead || kind==InstrumentKind::Pad) hz*=std::exp2(-settings.detune*25/1200.0);
+        hz=std::min(hz,rate*.45);
+        float sine=float(std::sin(2*pi*phase));
+        float raw=oscillator.sample(wave,float(phase),sine,WaveOscillator::levelFor(hz));
+        double value=0,white=noise();
+        auto filteredNoise=[&](double highpass,double lowpass) {
+            double pole=std::exp(-2*pi*std::clamp(highpass,10.0,18000.0)/rate);
+            // Normalize the high-pass at Nyquist. Raising its tuning should
+            // move the noise band, rather than attenuate it until the body wins.
+            double high=(1+pole)*.5*(white-noiseHigh);
+            noiseHigh+=(1-pole)*(white-noiseHigh);
+            noiseLow+=(1-std::exp(-2*pi*std::clamp(lowpass,20.0,20000.0)/rate))*(high-noiseLow);
+            return noiseLow;
+        };
+        switch(kind) {
+        case InstrumentKind::ClosedHat:case InstrumentKind::OpenHat: {
+            double pitch=hz/440,metallic=0;
+            constexpr std::array ratios={1.0,1.342,1.83,2.41,3.29,4.59};
+            for(int n=0;n<6;++n) metallic+=partial(n,1700*pitch*ratios[size_t(n)])/6;
+            double hiss=filteredNoise((2500+settings.brightness*4500)*pitch,17000*pitch);
+            double toneHz=1700*pitch;
+            float tone=toneHz<rate*.45?oscillator.sample(wave,float(secondPhase),float(std::sin(2*pi*secondPhase)),WaveOscillator::levelFor(toneHz)):0;
+            secondPhase+=toneHz/rate;secondPhase-=std::floor(secondPhase);
+            raw=float((1-settings.metal)*hiss*1.8+settings.metal*(metallic*.85+tone*.15));
+            cutoff=(6000+settings.brightness*13000)*pitch;break;
+        }
+        case InstrumentKind::Snare: {
+            double pitch=hz/180;
+            raw=float((1-settings.noise)*(.7*raw+.3*partial(0,hz*1.48))+settings.noise*filteredNoise(900*pitch,12000*pitch)*1.5);
+            cutoff=(2000+settings.brightness*15000)*pitch;break;
+        }
+        case InstrumentKind::Clap: {
+            double bursts=0;
+            for(int n=0;n<3;++n) {double local=t-n*settings.spread;if(local>=0) bursts+=(1-std::exp(-local/.0008))*std::exp(-local/.008);}
+            envelope=.7*bursts+.35*(1-std::exp(-t/.002))*std::exp(-6*t/std::max(.02f,settings.decay));
+            double pitch=hz/440;
+            raw=float(.08*raw+1.6*filteredNoise(700*pitch,10000*pitch));cutoff=(2000+settings.brightness*15000)*pitch;break;
+        }
+        case InstrumentKind::Lead:case InstrumentKind::Pad: {
+            double otherHz=std::min(rate*.45,hz*std::exp2(settings.detune*50/1200.0));
+            float other=oscillator.sample(wave,float(secondPhase),float(std::sin(2*pi*secondPhase)),WaveOscillator::levelFor(otherHz));
+            raw=(raw+other)*.5f;secondPhase+=otherHz/rate;secondPhase-=std::floor(secondPhase);break;
+        }
+        case InstrumentKind::Bell:case InstrumentKind::ElectricPiano: {
+            double c=settings.character;
+            if(kind==InstrumentKind::Bell) {
+                double ring=.55*partial(0,hz)+.25*partial(1,hz*(2+.76*c))*std::exp(-2*t/std::max(.02f,settings.decay))+
+                    .15*partial(2,hz*(3+1.11*c))*std::exp(-4*t/std::max(.02f,settings.decay))+.1*partial(3,hz*(4+1.97*c));
+                raw=float(.25*raw+.75*ring);
+            } else raw=float(.55*raw+.3*partial(0,hz)+c*.6*partial(1,hz*3.99)*std::exp(-5*t/std::max(.02f,settings.decay)));
+            break;
+        }
+        case InstrumentKind::Wind: {
+            double c=settings.character;
+            double odd=partial(0,hz*3)*.3*std::sin(pi*c)+partial(1,hz*5)*.12*std::sin(pi*c);
+            double buzz=partial(2,hz*2)*.25*c+partial(3,hz*4)*.15*c*c;
+            raw=float(.5*raw+.5*sine+odd+buzz+settings.noise*.5*filteredNoise(700*hz/440,6000*hz/440));break;
+        }
+        case InstrumentKind::Brass: {
+            double bite=settings.character*(.55+.45*std::exp(-t/.1));
+            raw=float(.7*raw+.3*sine+bite*(.3*partial(0,hz*2)+.2*partial(1,hz*3)+.12*partial(2,hz*4))+
+                settings.noise*.4*filteredNoise(1000*hz/440,7000*hz/440));
+            cutoff=300+(settings.brightness*12000+settings.character*5000)*(.5+.5*std::exp(-t/.12));break;
+        }
+        case InstrumentKind::NoiseFx: {
+            double pitch=hz/440;
+            raw=float((1-settings.noise)*raw+settings.noise*filteredNoise((30+settings.character*5000)*pitch,18000*pitch)*1.6);
+            cutoff=(200+settings.brightness*16000)*pitch;break;
+        }
+        default:break;
+        }
+        double coefficient=1-std::exp(-2*pi*std::min(cutoff,rate*.45)/rate);
+        filtered+=coefficient*(raw-filtered);value=filtered*envelope;
+        if(kind==InstrumentKind::Kick) value+=settings.click*.35*std::sin(2*pi*2300*t)*std::exp(-t/.003)*(1-std::exp(-t/.0002));
+        if(settings.drive>0) value=std::tanh(value*(1+settings.drive*6))/std::tanh(1+settings.drive*6);
+        double edge=std::min(1.0,(count-1-i)/(.005*rate));
+        voice[i]=float(.32*strength*value*edge);
+        phase+=hz/rate;phase-=std::floor(phase);
+    }
+    if(std::none_of(voice.begin(),voice.end(),[](float v){return v!=0;})) return {};
+    return {offset,std::move(voice)};
+}
+bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+    if(input.empty() || layer.spectralMode) return false;
+    auto rendered=renderInstrumentVoice(input,settings,wave,seed);
+    if(rendered.samples.empty()) return false;
+    auto& voice=rendered.samples;int offset=rendered.offset,count=int(voice.size());
+    constexpr double rate=Spectrogram::sampleRate;
+    // Analyze the generated voice for an honest spectral eraser mask. The
+    // original PCM, including its transient and phase, remains authoritative.
+    auto mask=analyzeMagnitude(voice);
+    auto left=synthesizeLayer(layer,nullptr,-1),right=synthesizeLayer(layer,nullptr,1);
+    int length=std::max(layer.lengthSamples,offset+count);
+    left.resize(length);right.resize(length);
+    float pan=wave.pan(),lg=pan>0?1-pan:1,rg=pan<0?1+pan:1;
+    for(int i=0;i<count;++i) {
+        left[size_t(offset)+i]=std::clamp(left[size_t(offset)+i]+voice[i]*lg,-1.0f,1.0f);
+        right[size_t(offset)+i]=std::clamp(right[size_t(offset)+i]+voice[i]*rg,-1.0f,1.0f);
+    }
+    auto original=layer;
+    layer.lengthSamples=length;
+    layer.resizeWidth(std::max(layer.width,int(std::ceil(double(length)*Spectrogram::columnsPerSecond/rate))+1));
+    auto reference=std::make_shared<SpectralReference>();reference->width=layer.width;
+    reference->energy.resize(layer.energy.size());reference->colors.resize(layer.energy.size(),WaveMix{0,0,0});reference->gray.resize(layer.energy.size());
+    double columnOffset=double(offset)*Spectrogram::columnsPerSecond/rate;
+    for(int row=0;row<layer.rowCount();++row) for(int x=0;x<layer.width;++x) {
+        size_t index=size_t(row)*layer.width+x;
+        float incoming=std::clamp(mask.sample(float(x-columnOffset),row),0.0f,1.0f),existing=original.at(x,row);
+        float amplitude=std::max(incoming,existing);
+        layer.energy[index]=reference->energy[index]=amplitude;
+        if(incoming>existing) reference->colors[index]=wave.scaled(amplitude);
+        else {
+            auto color=original.colorAt(x,row);
+            if(original.reference && x<original.width) {
+                float base=original.reference->at(x,row),ratio=base>0?original.retainedAt(x,row)/base:0;
+                color=WaveMix::add(color,original.reference->colorAt(x,row).scaled(ratio));
+                reference->gray[index]=original.reference->grayAt(x,row)*ratio;
+            }
+            reference->colors[index]=color;
+        }
+    }
+    layer.sourcePcm=std::make_shared<const std::vector<float>>(std::move(left));
+    layer.sourceRightPcm=*layer.sourcePcm==right?nullptr:std::make_shared<const std::vector<float>>(std::move(right));
+    layer.reference=std::move(reference);layer.sourceOffset=0;layer.sourceEnd=length;
+    layer.retainedGain.clear();layer.timbre.clear();layer.phaseSeeds.clear();layer.phaseRows.clear();layer.phaseSeed=0;
+    return true;
+}
+}

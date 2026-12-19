@@ -1,6 +1,7 @@
 #include "AudioFiles.h"
 #include "SpectralImport.h"
 #include "ProjectIO.h"
+#include "SynthesisCache.h"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -23,9 +24,11 @@ void FilePicker::show(SDL_Window* window,FileAction action) {
     static const SDL_DialogFileFilter wav[]{ {"Wave audio","wav"} };
     static const SDL_DialogFileFilter mp3[]{ {"MP3 audio","mp3"} };
     static const SDL_DialogFileFilter project[]{ {"Spectral Sketchbook project","ssk"} };
+    static const SDL_DialogFileFilter dump[]{ {"Sample values diagnostic text","txt"} };
     if(action==FileAction::Import) SDL_ShowOpenFileDialog(chosen,request,window,audio,1,nullptr,false);
     else if(action==FileAction::OpenProject) SDL_ShowOpenFileDialog(chosen,request,window,project,1,nullptr,false);
     else if(action==FileAction::SaveProject) SDL_ShowSaveFileDialog(chosen,request,window,project,1,"Untitled.ssk");
+    else if(action==FileAction::DumpSampleValues) SDL_ShowSaveFileDialog(chosen,request,window,dump,1,"SampleValues.txt");
     else SDL_ShowSaveFileDialog(chosen,request,window,action==FileAction::ExportWav?wav:mp3,1,action==FileAction::ExportWav?"SpectralSketchbook.wav":"SpectralSketchbook.mp3");
 }
 void SDLCALL FilePicker::chosen(void* userdata,const char* const* files,int) {
@@ -146,8 +149,10 @@ ImportResult openProjectAudio(const std::string& path,std::shared_ptr<ImportCont
     if(project.cancelled) return {{},{},{},true};
     if(!project.image) return {{},project.error};
     try {
-        auto audio=synthesize(*project.image,control.get(),-1),right=synthesize(*project.image,control.get(),1);control->checkpoint();
-        return {std::move(project.image),{},std::move(audio),false,std::move(right)};
+        auto caches=deferredShared<StereoSynthesisCache>();
+        auto audio=caches->left.render(*project.image,control.get()),right=caches->right.render(*project.image,control.get());
+        if(control) control->checkpoint();
+        return {std::move(project.image),{},std::move(audio),false,std::move(right),std::move(caches)};
     } catch(const ImportCancelled&) {return {{},{},{},true};}
       catch(const std::exception& error) {return {{},error.what()};}
 }

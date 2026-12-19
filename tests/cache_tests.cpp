@@ -20,9 +20,14 @@ int main() {
         auto randomized=synthesize(strokes);
         check(!strokes.phaseSeeds.empty(),"A randomized stroke must persist its own phase seeds");
         for(int i=0;i<16000;++i) check(std::abs(randomized[i]-aligned[i])<.0000001f,"A later random stroke must preserve earlier audio");
+        int verification=0;
         auto verify=[&] {
+            ++verification;
             auto actual=cache.render(strokes),expected=synthesize(strokes);
-            for(size_t i=0;i<expected.size();++i) check(std::abs(actual[i]-expected[i])<.000003f,"Per-stroke cached audio must match full synthesis");
+            for(size_t i=0;i<expected.size();++i) if(std::abs(actual[i]-expected[i])>=.000003f) {
+                std::cerr<<"Mode "<<spectrum<<", edit "<<verification<<", sample "<<i<<", error "<<actual[i]-expected[i]<<'\n';
+                check(false,"Per-stroke cached audio must match full synthesis");
+            }
         };
         verify();auto before=strokes;
         check(!stamp(140,12345) && strokes==before,"Repeated stamps in one stroke must keep phase stable");

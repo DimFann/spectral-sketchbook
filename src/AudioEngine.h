@@ -11,12 +11,13 @@
 #include <filesystem>
 
 namespace drawdaw {
+struct StereoSynthesisCache;
 class AudioEngine {
 public:
     AudioEngine();
     ~AudioEngine();
     void requestRender(const Spectrogram& image,bool paintUpdate=false);
-    void installImport(std::vector<float> audio,std::vector<float> right={});
+    void installImport(std::vector<float> audio,std::vector<float> right={},std::shared_ptr<StereoSynthesisCache> caches={});
     void seek(float seconds);
     void toggle();
     bool exportWav(const std::filesystem::path& path) const;
@@ -55,6 +56,7 @@ private:
     std::mutex mutex;
     std::condition_variable changed;
     std::shared_ptr<const Spectrogram> pending;
+    std::shared_ptr<StereoSynthesisCache> pendingCaches;
     bool quit=false;
     unsigned renderEpoch=0;
     std::thread worker;

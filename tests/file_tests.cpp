@@ -1,5 +1,7 @@
 #include "AudioEngine.h"
 #include "AudioFiles.h"
+#include "ProjectIO.h"
+#include "SynthesisCache.h"
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -22,7 +24,7 @@ int main(int argc,char** argv) {
         check(SDL_Init(SDL_INIT_VIDEO),"SDL video init failed");
         SDL_Window* window=SDL_CreateWindow("Spectral Sketchbook picker test",320,200,SDL_WINDOW_HIDDEN);
         FilePicker picker;
-        for(auto action:{FileAction::ExportWav,FileAction::ExportMp3,FileAction::Import,FileAction::SaveProject,FileAction::OpenProject}) {
+        for(auto action:{FileAction::ExportWav,FileAction::ExportMp3,FileAction::Import,FileAction::SaveProject,FileAction::OpenProject,FileAction::DumpSampleValues}) {
             picker.show(window,action);Uint64 start=SDL_GetTicks();bool sawDialog=false;
             std::optional<FileChoice> result;
             while(!result && SDL_GetTicks()-start<10000) {
@@ -58,6 +60,26 @@ int main(int argc,char** argv) {
         auto imported=importAudio(utf8(wave),completed);
         check(imported.image && imported.image->lengthSamples==22050,"Native WAV import must preserve duration and support Unicode paths");
         check(completed->progress==1 && completed->phase==ImportPhase::Complete && imported.audio.size()==22050,"Import must finish analysis and render before publishing completion");
+        auto retained=*imported.image;
+        retained.stamp(100,300,1000,700,3,0,.5f,false,0,699,0,.45f,WaveMix{1,0,0,.2f,.8f,0},1234);
+        auto project=folder/"prepared-cache.ssk";std::string projectError;
+        check(saveProject(project,retained,projectError),"Could not save prepared-cache project");
+        auto openControl=std::make_shared<ImportControl>();auto opened=openProjectAudio(utf8(project),openControl);
+        check(opened.image && opened.caches && openControl->phase==ImportPhase::Complete,"Project open must prepare cancellable stereo synthesis caches");
+        check(opened.caches->left.render(*opened.image)==opened.audio && opened.caches->left.lastWork().toneSamples==0 && opened.caches->left.lastWork().retainedSamples==0,
+              "Opening a project must retain its completed audio work for the first stroke");
+        auto firstEdit=*opened.image;firstEdit.stamp(110,300,1000,700,3,0,.7f,false,0,699,0,.45f,WaveMix{0,1,0,.8f,.2f,0},5678);
+        audio.installImport(std::move(opened.audio),std::move(opened.rightAudio),std::move(opened.caches));
+        audio.requestRender(firstEdit);start=SDL_GetTicks();while(audio.rendering && SDL_GetTicks()-start<4000) SDL_Delay(2);
+        check(!audio.rendering,"The first stroke after project open must publish through the prepared cache");
+        auto expected=synthesize(firstEdit,nullptr,-1),expectedRight=synthesize(firstEdit,nullptr,1);
+        auto actual=audio.samples();
+        check(actual->size()==expected.size(),"Prepared-cache playback length differs");
+        for(size_t i=0;i<expected.size();++i) check(std::abs((*actual)[i]-(expected[i]+expectedRight[i])*.5f)<.000003f,"Prepared caches must preserve first-edit stereo sound");
+        auto cancelledOpen=std::make_shared<ImportControl>();cancelledOpen->cancelRequested=true;
+        auto stoppedOpen=openProjectAudio(utf8(project),cancelledOpen);
+        check(stoppedOpen.cancelled && !stoppedOpen.caches,"Cancelled project open must not publish prepared caches");
+        std::filesystem::remove(project);
         auto cancelled=std::make_shared<ImportControl>();cancelled->cancelRequested=true;
         auto stopped=importAudio(utf8(wave),cancelled);
         check(stopped.cancelled && !stopped.image && stopped.audio.empty(),"Cancelled import must never publish data");

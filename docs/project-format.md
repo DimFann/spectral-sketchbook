@@ -1,15 +1,15 @@
 # Spectral Sketchbook project format
 
-Extension: **`.ssk`**. Current write version: **11**; versions **3 through 11** can be opened. Little-endian, uncompressed, self-contained. Version 11 adds independent retained-audio coverage so erased/replaced material cannot reappear under new paint. Version 10 adds explicit four-waveform densities. Version 9 adds stereo paint densities and optional right-channel retained PCM. Version 8 retains existing rendered audio during mode conversions and adds optional baseline canvas colors. Version 7 added optional original phase row indices. Version 6 added optional per-cell stroke seeds. Version 4 added independent paint layers, phase seeds, gain, mute, and names; version 5 adds each layer's drawing mode and native FFT-bin storage. Version 4 layers retain Notes synthesis. Version 3 opens as one layer with aligned phase, gain 1, and no mute. Versions 1 and 2 used a different sample rate/pitch grid and remain unsupported.
+Extension: **`.ssk`**. Current write version: **12**; versions **3 through 12** can be opened. Little-endian, uncompressed, self-contained. Version 12 adds Instrument drawing mode (mode value 2) on the Notes pitch grid. Instrument voices use the existing retained stereo PCM, spectral baseline and canvas colors; preset options are brush preferences, not editable project events. Version 11 adds independent retained-audio coverage so erased/replaced material cannot reappear under new paint. Version 10 adds explicit four-waveform densities. Version 9 adds stereo paint densities and optional right-channel retained PCM. Version 8 retains existing rendered audio during mode conversions and adds optional baseline canvas colors. Version 7 added optional original phase row indices. Version 6 added optional per-cell stroke seeds. Version 4 added independent paint layers, phase seeds, gain, mute, and names; version 5 adds each layer's drawing mode and native FFT-bin storage. Version 4 layers retain Notes synthesis. Version 3 opens as one layer with aligned phase, gain 1, and no mute. Versions 1 and 2 used a different sample rate/pitch grid and remain unsupported.
 
-A version 11 file contains one root layer record, followed by its additional layer records. The root's paint is layer zero. Up to 15 additional layers are allowed (16 total); nested layer groups are rejected. Each record starts with the same 48-byte header:
+A version 12 file contains one root layer record, followed by its additional layer records. The root's paint is layer zero. Up to 15 additional layers are allowed (16 total); nested layer groups are rejected. Each record starts with the same 48-byte header:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | magic | 8 bytes | `SSKPROJ` followed by zero |
-| version | uint32 | 3 through 11 |
+| version | uint32 | 3 through 12 |
 | sample rate | uint32 | 48000 |
-| pitch rows | uint32 | 700 in Notes mode, 4097 in Spectrum mode |
+| pitch rows | uint32 | 700 in Notes/Instrument modes, 4097 in Spectrum mode |
 | width | uint32 | Editable time columns, at least 1 |
 | length | uint32 | Rendered clip sample count, independent of audible content end |
 | flags | uint32 | Bit 0: original PCM/baseline present; bit 1: RGB timbre densities present; bit 2: hidden layer (v5+, clear means shown); bit 3: stroke phase seeds present (v6+); bit 4: original phase row indices present (v7+, requires bit 3); bit 5: retained canvas colors present (v8+, requires bit 0); bit 6: stereo densities present (v9+, requires RGB timbre or retained canvas colors); bit 7: right source PCM present (v9+, requires bit 0); bit 8: explicit triangle densities present (v10+, requires RGB timbre or retained canvas colors); bit 9: retained-coverage grid present (v11+, requires bit 0); other bits rejected |
@@ -27,7 +27,7 @@ Version 4 adds 20 bytes of metadata; version 5 extends this to 24 bytes:
 | muted | uint32 | 0 or 1 |
 | name length | uint32 | Layer-name byte count, at most 128 |
 | additional layers | uint32 | 0-15 on root, exactly 0 on other records |
-| drawing mode (v5+) | uint32 | 0: Notes / 700 rows; 1: Spectrum / 4097 bins |
+| drawing mode (v5+) | uint32 | 0: Notes / 700 rows; 1: Spectrum / 4097 bins; 2: Instrument / 700 rows (v12+) |
 
 The layer-name bytes follow immediately. Audio payload then follows in this order:
 

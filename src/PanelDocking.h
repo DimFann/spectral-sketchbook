@@ -20,7 +20,7 @@ class PanelDocking {
     ImGuiID payload=0,headerDrag=0;
     bool enabled=true;
     static bool isPanel(const ImGuiWindow* window) {
-        if(window) for(const char* name:panelNames) if(std::string_view(window->Name)==name) return true;
+        if(window) for(const char* name:panelNames) if(window->ID==ImHashStr(name)) return true;
         return false;
     }
     static ImGuiWindow* movingPanel() {
@@ -66,7 +66,7 @@ class PanelDocking {
         return {};
     }
 public:
-    static constexpr std::array panelNames={"Brush","Layers","Waveform"};
+    static constexpr std::array panelNames={"Brush###Brush","Layers","Waveform"};
     void beginFrame(ImGuiID dockspace,bool interactive) {
         enabled=interactive;
         if(!enabled) {payload=headerDrag=0;return;}

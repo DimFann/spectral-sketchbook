@@ -65,6 +65,9 @@ struct Spectrogram {
     bool muted=false;
     bool visible=true;
     bool spectralMode=false;
+    bool instrumentMode=false;
+    int drawingMode() const {return spectralMode?1:instrumentMode?2:0;}
+    void setDrawingMode(int mode,ImportControl* control=nullptr);
     int rowCount() const {return spectralMode?spectrumRows:rows;}
     double rowFrequency(double row) const {return spectralMode?std::clamp(row,0.0,double(spectrumRows-1))*spectrumBinHz:frequency(row);}
     double rowForHz(double hz) const {return spectralMode?std::clamp(hz/spectrumBinHz,0.0,double(spectrumRows-1)):rowForFrequency(hz);}

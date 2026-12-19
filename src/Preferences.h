@@ -8,6 +8,7 @@
 #include "PitchViewport.h"
 #include "TimeViewport.h"
 #include "EditHistory.h"
+#include "Instrument.h"
 
 namespace drawdaw {
 struct ToolHotkey {
@@ -21,6 +22,7 @@ struct Brush {
     bool erase=false, pressureOpacity=true;
     WaveMix wave;
     bool randomPhase=false;
+    InstrumentSettings instrument;
     float opacity(float pressure) const {return pressureOpacity?pressure:1.0f;}
     float hardness() const {return 1-softness*.5f;}
     void setHardness(float value);
@@ -32,6 +34,7 @@ struct Preferences {
     float pickerRotation=0;
     Brush drawBrush,eraserBrush{24,0.65f,true};
     bool eraseTool=false,loop=false,showSpectrogram=false,spectrumMode=false,suppressConversionWarning=false;
+    bool instrumentMode=false;
     bool selectTool=false,lassoTool=false,showToolsPanel=true;
     int toolsEdge=0;
     float toolsX=80,toolsY=80;

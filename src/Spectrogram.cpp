@@ -51,7 +51,7 @@ WaveMix Spectrogram::blendColor(WaveMix existing,float previous,float next,float
     return compositeWave(existing,std::max(0.0f,previous-oldRetained),std::max(0.0f,next-newRetained),opacity,paint,erase);
 }
 bool Spectrogram::operator==(const Spectrogram& other) const {
-    if(spectralMode!=other.spectralMode || layers!=other.layers || layerName!=other.layerName || layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed) return false;
+    if(spectralMode!=other.spectralMode || instrumentMode!=other.instrumentMode || layers!=other.layers || layerName!=other.layerName || layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed) return false;
     if(retainedGain!=other.retainedGain) return false;
     if(phaseSeeds!=other.phaseSeeds || phaseRows!=other.phaseRows) return false;
     if(width!=other.width || lengthSamples!=other.lengthSamples || energy!=other.energy ||
@@ -66,7 +66,7 @@ bool Spectrogram::operator==(const Spectrogram& other) const {
     return true;
 }
 bool Spectrogram::sameSnapshot(const Spectrogram& other) const {
-    if(width!=other.width || lengthSamples!=other.lengthSamples || spectralMode!=other.spectralMode || layerName!=other.layerName ||
+    if(width!=other.width || lengthSamples!=other.lengthSamples || spectralMode!=other.spectralMode || instrumentMode!=other.instrumentMode || layerName!=other.layerName ||
        layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed ||
        sourcePcm!=other.sourcePcm || sourceRightPcm!=other.sourceRightPcm || reference!=other.reference || sourceOffset!=other.sourceOffset || sourceEnd!=other.sourceEnd ||
        !energy.shares(other.energy) || !retainedGain.shares(other.retainedGain) || !timbre.shares(other.timbre) || !phaseSeeds.shares(other.phaseSeeds) || !phaseRows.shares(other.phaseRows) || layers.size()!=other.layers.size()) return false;
@@ -122,7 +122,7 @@ void Spectrogram::truncateAfter(int cut) {
 }
 void Spectrogram::truncateBefore(int cut) {
     cut=std::clamp(cut,0,mixedLength());if(!cut) return;
-    Spectrogram next;next.spectralMode=spectralMode;next.lengthSamples=std::max(0,lengthSamples-cut);
+    Spectrogram next;next.spectralMode=spectralMode;next.instrumentMode=instrumentMode;next.lengthSamples=std::max(0,lengthSamples-cut);
     for(auto& l:layers) l.truncateBefore(cut);
     next.layers=std::move(layers);next.selectedLayer=selectedLayer;
     next.layerIdentity=layerIdentity;next.layerName=layerName;next.layerGain=layerGain;next.muted=muted;next.visible=visible;next.phaseSeed=phaseSeed;
@@ -220,16 +220,21 @@ bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft,
     return changed || width!=previousWidth || lengthSamples!=previousLength;
 }
 void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
+    setDrawingMode(enabled?1:0,control);
+}
+void Spectrogram::setDrawingMode(int mode,ImportControl* control) {
     if(control) {control->checkpoint();control->phase=ImportPhase::Rendering;}
-    if(spectralMode==enabled) return;
+    if(drawingMode()==mode) return;
+    const bool enabled=mode==1;
     const auto& existingEnergy=energy;
     if(!reference && std::none_of(existingEnergy.begin(),existingEnergy.end(),[](float value) {return value>0;})) {
-        spectralMode=enabled;energy.assign(size_t(width)*rowCount(),0);retainedGain.clear();timbre.clear();phaseSeeds.clear();phaseRows.clear();return;
+        spectralMode=enabled;instrumentMode=mode==2;energy.assign(size_t(width)*rowCount(),0);retainedGain.clear();timbre.clear();phaseSeeds.clear();phaseRows.clear();return;
     }
     const bool oldMode=spectralMode;
     const int oldRows=rowCount(),newRows=enabled?spectrumRows:rows;
     auto oldRow=[&](double hz) {return oldMode?std::clamp(hz/spectrumBinHz,0.0,double(oldRows-1)):rowForFrequency(std::max(hz,minFrequency));};
     auto convert=[&](const auto& source,int sourceWidth) {
+        if(oldMode==enabled) return std::vector<float>(source.begin(),source.end());
         std::vector<float> target(size_t(newRows)*sourceWidth,0);
         for(int row=enabled?1:0;row<newRows;++row) {
             if(control) control->checkpoint();
@@ -299,7 +304,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
         }
     }
     if(control) control->checkpoint();
-    energy=std::move(converted);retainedGain.clear();timbre.clear();phaseSeed=0;phaseSeeds.clear();phaseRows.clear();spectralMode=enabled;
+    energy=std::move(converted);retainedGain.clear();timbre.clear();phaseSeed=0;phaseSeeds.clear();phaseRows.clear();spectralMode=enabled;instrumentMode=mode==2;
     sourcePcm=std::move(preserved);sourceRightPcm=std::move(preservedRight);sourceOffset=preservedOffset;sourceEnd=preservedEnd;reference=std::move(baseline);
     if(control) {control->phase=ImportPhase::Complete;control->report(1);}
 }
@@ -315,7 +320,7 @@ void finishRange(const Spectrogram& image,std::vector<float>& out,int first,bool
 }
 // Magnitude painting uses exact, evenly spaced FFT bins, with no oscillator
 // overtones. Global bin phases and overlap-add keep stationary bands stationary.
-void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control,int channel) {
+void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control,int channel,bool finalize=true) {
     constexpr int n=Spectrogram::spectrumSize,hop=256;
     int end=first+int(out.size());
     std::vector<float> window(n);
@@ -353,12 +358,12 @@ void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,b
         int lo=std::max(first,center-n/2),hi=std::min(end,center+n/2);
         for(int i=lo;i<hi;++i) out[size_t(i-first)]+=bins[i-center+n/2].real()*window[i-center+n/2];
     }
-    finishRange(image,out,first,imported,control);
+    if(finalize) finishRange(image,out,first,imported,control);
 }
 }
 namespace {
-void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control,int channel) {
-    if(image.spectralMode) {renderSpectrum(image,out,first,imported,control,channel);return;}
+void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control,int channel,bool finalize=true) {
+    if(image.spectralMode) {renderSpectrum(image,out,first,imported,control,channel,finalize);return;}
     const int count=image.lengthSamples,end=first+int(out.size());
     const int firstColumn=std::max(0,int(float(first)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate)-1);
     const int lastColumn=std::min(image.width-1,int(float(end)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate)+1);
@@ -425,6 +430,7 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
             double next=s*cs+c*sn; c=c*cs-s*sn; s=next;
         }
     }
+    if(!finalize) return;
     for(int i=first;i<end;++i) {
         if(control && (i&4095)==0) {control->checkpoint();control->report(.98f+.02f*float(i)/std::max(count,1));}
         // 5 ms clip-edge fades and a fixed soft limiter; no pressure-destroying normalization.
@@ -461,55 +467,141 @@ std::vector<float> synthesize(const Spectrogram& image,ImportControl* control,in
     for(auto& value:out) value=std::clamp(value,-1.0f,1.0f);
     return out;
 }
-std::vector<float> SynthesisCache::renderLayer(const Spectrogram& image) {
-    if(image.sourcePcm && image.reference) {
-        previous.reset();audio.clear();return synthesizeLayer(image,nullptr,channel);
-    }
-    if(!previous || previous->phaseSeed!=image.phaseSeed || previous->spectralMode!=image.spectralMode) {
-        audio=synthesizeLayer(image,nullptr,channel);previous=image;previous->layers.clear();return audio;
+std::vector<float> SynthesisCache::renderLayer(const Spectrogram& image,ImportControl* control) {
+    work={};
+    const bool imported=image.sourcePcm && image.reference;
+    auto remember=[&] {previous=image;previous->layers.clear();};
+    if(!previous || previous->phaseSeed!=image.phaseSeed || previous->spectralMode!=image.spectralMode ||
+       previous->sourcePcm!=image.sourcePcm || previous->sourceRightPcm!=image.sourceRightPcm ||
+       previous->reference!=image.reference || previous->sourceOffset!=image.sourceOffset || previous->sourceEnd!=image.sourceEnd) {
+        retainedAudio.clear();mixedAudio.clear();retainedAdditions=false;
+        if(imported) {
+            auto edits=inspectImportedEdits(image,control);
+            retainedAudio=renderImportedSource(image,edits.reductions,control,channel);
+            work.retainedSamples=retainedAudio.size();mixedAudio=retainedAudio;retainedAdditions=edits.additions;
+            retainedReductions=edits.reductions;retainedPresent=edits.retained;
+            if(edits.additions) {renderTones(image,mixedAudio,0,true,control,channel,false);work.toneSamples=mixedAudio.size();}
+            audio=mixedAudio;
+            if(edits.additions) for(auto& value:audio) value=std::clamp(value,-1.0f,1.0f);
+        } else {audio=synthesizeLayer(image,control,channel);work.toneSamples=audio.size();}
+        remember();return audio;
     }
     const auto& before=*previous;
+    bool sameEnergy=before.energy.shares(image.energy),sameColors=before.timbre.shares(image.timbre);
+    bool sameGain=before.retainedGain.shares(image.retainedGain),sameSeeds=before.phaseSeeds.shares(image.phaseSeeds),sameRows=before.phaseRows.shares(image.phaseRows);
+    if(before.width==image.width && before.lengthSamples==image.lengthSamples && sameEnergy && sameColors && sameGain && sameSeeds && sameRows) {
+        remember();return audio;
+    }
     int firstColumn=std::max(before.width,image.width),lastColumn=-1;
+    int sourceFirstColumn=firstColumn,sourceLastColumn=-1;
     for(int row=0;row<image.rowCount();++row) {
-        for(int x=0;x<std::max(before.width,image.width);++x) {
-            if(before.at(x,row)==image.at(x,row) && before.colorAt(x,row)==image.colorAt(x,row) && (before.phaseAt(x,row)==image.phaseAt(x,row) || (before.paintedAt(x,row)==0 && image.paintedAt(x,row)==0))) continue;
-            firstColumn=std::min(firstColumn,x);lastColumn=std::max(lastColumn,x);
+        if(control) control->checkpoint();
+        for(int x=0;x<std::max(before.width,image.width);) {
+            // Painting detaches only its touched time pages. Shared pages need
+            // neither value reads nor repeated color/phase hash calculations.
+            if(before.width==image.width) {
+                size_t index=size_t(row)*image.width+x,skip=size_t(image.width-x);
+                if(!sameEnergy) skip=std::min(skip,before.energy.sharedSpan(image.energy,index));
+                if(!sameColors) skip=std::min(skip,before.timbre.sharedSpan(image.timbre,index));
+                if(!sameGain) skip=std::min(skip,before.retainedGain.sharedSpan(image.retainedGain,index));
+                if(!sameSeeds) skip=std::min(skip,before.phaseSeeds.sharedSpan(image.phaseSeeds,index));
+                if(!sameRows) skip=std::min(skip,before.phaseRows.sharedSpan(image.phaseRows,index));
+                if(skip) {x+=int(skip);continue;}
+            }
+            float oldRetained=before.retainedAt(x,row),newRetained=image.retainedAt(x,row);
+            bool sourceChanged=oldRetained!=newRetained;
+            bool tonesChanged=before.at(x,row)-oldRetained!=image.at(x,row)-newRetained || before.colorAt(x,row)!=image.colorAt(x,row) ||
+                ((before.paintedAt(x,row)>0 || image.paintedAt(x,row)>0) && before.phaseAt(x,row)!=image.phaseAt(x,row));
+            if(tonesChanged) {firstColumn=std::min(firstColumn,x);lastColumn=std::max(lastColumn,x);}
+            if(sourceChanged) {sourceFirstColumn=std::min(sourceFirstColumn,x);sourceLastColumn=std::max(sourceLastColumn,x);}
+            ++x;
         }
     }
-    int first=image.lengthSamples,end=0;
-    if(lastColumn>=0) {
-        // A grid cell affects interpolation on both sides; include rounding slack.
-        first=int(std::clamp(std::floor(double(firstColumn-1)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate)-2,0.0,double(image.lengthSamples)));
-        end=int(std::clamp(std::ceil(double(lastColumn+1)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate)+2,0.0,double(image.lengthSamples)));
-    }
+    auto interval=[&](int lo,int hi) {
+        int first=image.lengthSamples,end=0;
+        if(hi>=lo) {
+            first=int(std::clamp(std::floor(double(lo-1)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate)-2,0.0,double(image.lengthSamples)));
+            end=int(std::clamp(std::ceil(double(hi+1)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate)+2,0.0,double(image.lengthSamples)));
+        }
+        return std::pair{first,end};
+    };
+    auto [first,end]=interval(firstColumn,lastColumn);
+    auto [sourceFirst,sourceEnd]=interval(sourceFirstColumn,sourceLastColumn);
     if(before.lengthSamples!=image.lengthSamples) {
-        first=std::min(first,std::max(0,std::min(before.lengthSamples,image.lengthSamples)-Spectrogram::sampleRate/200-2));
-        end=image.lengthSamples; // Recompute old/new edge fades and newly exposed material.
+        int edge=std::max(0,std::min(before.lengthSamples,image.lengthSamples)-Spectrogram::sampleRate/200-2);
+        first=std::min(first,edge);end=image.lengthSamples;
+        // The retained filter's zero padding and overlap normalization also
+        // change near an old/new clip boundary, even without grid edits.
+        sourceFirst=std::min(sourceFirst,edge);sourceEnd=image.lengthSamples;
     }
     if(image.spectralMode && end>first) {
         first=std::max(0,first-Spectrogram::spectrumSize/2-512);
         end=std::min(image.lengthSamples,end+Spectrogram::spectrumSize/2+512);
     }
+    int toneFirst=first,toneEnd=end;
+    if(imported) {
+        auto edits=inspectImportedEdits(image,control);
+        retainedAudio.resize(image.lengthSamples,0);
+        mixedAudio.resize(image.lengthSamples,0);
+        // These full-render switches have global meaning: entering/leaving
+        // filtering includes tiny pre-existing masks, and erasing the last
+        // retained cell silences even source bins outside the analysis grid.
+        if(retainedReductions!=edits.reductions || (edits.reductions && retainedPresent!=edits.retained)) {
+            sourceFirst=0;sourceEnd=image.lengthSamples;
+        }
+        retainedReductions=edits.reductions;retainedPresent=edits.retained;
+        if(sourceEnd>sourceFirst) {
+            constexpr int margin=4096/2+256;
+            sourceFirst=std::max(0,sourceFirst-margin);sourceEnd=std::min(image.lengthSamples,sourceEnd+margin);
+            auto patch=renderImportedSource(image,edits.reductions,control,channel,sourceFirst,sourceEnd);
+            for(size_t i=0;i<patch.size();++i) {
+                size_t sample=size_t(sourceFirst)+i;
+                mixedAudio[sample]+=patch[i]-retainedAudio[sample];retainedAudio[sample]=patch[i];
+            }
+            work.retainedSamples=patch.size();first=std::min(first,sourceFirst);end=std::max(end,sourceEnd);
+        }
+        // Full synthesis skips limiting when there are no painted additions.
+        // Crossing that boundary must update the whole mix, including sources
+        // above full scale, while ordinary edits remain local.
+        if(retainedAdditions!=edits.additions) {first=0;end=image.lengthSamples;}
+        retainedAdditions=edits.additions;
+        if(!retainedAdditions) mixedAudio=retainedAudio;
+        else if(toneEnd>toneFirst) {
+            std::vector<float> patch(retainedAudio.begin()+toneFirst,retainedAudio.begin()+toneEnd);
+            renderTones(image,patch,toneFirst,true,control,channel,false);work.toneSamples=patch.size();
+            std::copy(patch.begin(),patch.end(),mixedAudio.begin()+toneFirst);
+        }
+    }
     audio.resize(image.lengthSamples,0);
     if(end>first) {
         std::vector<float> patch(size_t(end-first),0);
-        renderTones(image,patch,first,false,nullptr,channel);
+        if(imported) {
+            std::copy(mixedAudio.begin()+first,mixedAudio.begin()+end,patch.begin());
+            if(retainedAdditions) for(auto& value:patch) value=std::clamp(value,-1.0f,1.0f);
+        } else {renderTones(image,patch,first,false,control,channel);work.toneSamples=patch.size();}
         std::copy(patch.begin(),patch.end(),audio.begin()+first);
     }
-    previous=image;previous->layers.clear();return audio;
+    remember();return audio;
 }
-std::vector<float> SynthesisCache::render(const Spectrogram& image) {
-    auto out=renderLayer(image);
+std::vector<float> SynthesisCache::render(const Spectrogram& image,ImportControl* control) {
+    if(control) {control->checkpoint();control->phase=ImportPhase::Rendering;control->report(.85f);}
+    auto out=renderLayer(image,control);
+    Work total=work;
     layerCaches.resize(image.layers.size());
-    if(image.layers.empty() && image.layerGain==1 && !image.muted) return out;
+    if(image.layers.empty() && image.layerGain==1 && !image.muted) {
+        if(control) {control->checkpoint();control->report(1);control->phase=ImportPhase::Complete;}
+        return out;
+    }
     out.resize(image.mixedLength(),0);
     for(auto& value:out) value=image.muted?0:value*image.layerGain;
     for(size_t l=0;l<image.layers.size();++l) {
         if(!layerCaches[l]) layerCaches[l]=std::make_unique<SynthesisCache>(channel);
-        const auto& layer=image.layers[l];auto samples=layerCaches[l]->renderLayer(layer);
+        const auto& layer=image.layers[l];auto samples=layerCaches[l]->renderLayer(layer,control);
+        total.toneSamples+=layerCaches[l]->work.toneSamples;total.retainedSamples+=layerCaches[l]->work.retainedSamples;
         if(!layer.muted) for(size_t i=0;i<samples.size();++i) out[i]+=samples[i]*layer.layerGain;
     }
     for(auto& value:out) value=std::clamp(value,-1.0f,1.0f);
-    return out;
+    if(control) {control->checkpoint();control->report(1);control->phase=ImportPhase::Complete;}
+    work=total;return out;
 }
 } // namespace drawdaw
