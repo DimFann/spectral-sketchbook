@@ -27,10 +27,11 @@ inline CanvasSample sampleSingleCanvas(const Spectrogram& image,const BrushPrevi
         for(int x=column.first;x<=std::min(column.last,last);++x)
             include(float(x),preview?preview->sampleCell(x,row):image.at(x,row));
     }
-    float baseline=image.sourcePcm && image.reference?image.reference->sample(best,row):0;
+    float base=image.sourcePcm && image.reference?image.reference->sample(best,row):0;
+    float baseline=preview?preview->sampleRetained(best,row):image.sampleRetained(best,row);
     auto density=preview?preview->sampleColor(best,row):image.sampleColor(best,row);
     if(image.sourcePcm && image.reference && !image.reference->colors.empty()) {
-        float ratio=baseline>0?std::min(energy,baseline)/baseline:0;
+        float ratio=base>0?baseline/base:0;
         auto original=image.reference->sampleColor(best,row).scaled(ratio);
         density=WaveMix::add(density,original);
         baseline=image.reference->sampleGray(best,row)*ratio;

@@ -7,8 +7,8 @@ ImportedEdits inspectImportedEdits(const Spectrogram& image,ImportControl* contr
     for(int row=0;row<image.rowCount();++row) {
         if(control) control->checkpoint();
         for(int x=0;x<image.width;++x) {
-            float difference=image.at(x,row)-image.reference->at(x,row);
-            result.reductions|=difference<-.0000001f;result.additions|=difference>.0000001f;
+            result.reductions|=image.retainedAt(x,row)<image.reference->at(x,row)-.0000001f;
+            result.additions|=image.paintedAt(x,row)>.0000001f;
         }
     }
     return result;
@@ -16,7 +16,14 @@ ImportedEdits inspectImportedEdits(const Spectrogram& image,ImportControl* contr
 std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,ImportControl* control,int channel) {
     const int count=image.lengthSamples;
     std::vector<float> output(count,0.0f);
-    if(filtered && std::none_of(image.energy.begin(),image.energy.end(),[](float value) {return value>0;})) return output;
+    if(filtered) {
+        bool retained=false;
+        for(int row=0;row<image.rowCount() && !retained;++row) {
+            if(control) control->checkpoint();
+            for(int x=0;x<image.width;++x) if(image.retainedAt(x,row)>0) {retained=true;break;}
+        }
+        if(!retained) return output;
+    }
     const auto sourceEnd=std::min<long long>(image.sourceEnd,static_cast<long long>(image.sourcePcm->size()));
     auto source=[&](int i) {
         long long sourceIndex=static_cast<long long>(image.sourceOffset)+i;
@@ -50,7 +57,7 @@ std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,I
         auto gain=[&](int row) {
             if(row<0 || row>=image.rowCount()) return 1.0f;
             float base=image.reference->sample(column,row);
-            return base>.0000001f?std::clamp(image.sample(column,row)/base,0.0f,1.0f):1.0f;
+            return base>.0000001f?std::clamp(image.sampleRetained(column,row)/base,0.0f,1.0f):1.0f;
         };
         bool changed=false;
         for(int bin=1;bin<=n/2;++bin) {

@@ -1,5 +1,6 @@
 #include "StrokeWorker.h"
 #include "CanvasWorker.h"
+#include "FloatingSelection.h"
 #include "BrushCursor.h"
 #include "PreferencesWriter.h"
 #include "EditHistory.h"
@@ -107,6 +108,55 @@ int main() {
         auto preview=canvas.snapshot();
         check(!preview->basePixels.empty() && preview->basePixels!=preview->pixels,"Preview frames must retain a clean base image for navigation");
         check(preview->cursor==cursor,"Published previews must retain their exact cursor transform");
+    }
+    {
+        Spectrogram source;source.enableColor();
+        for(int x=40;x<80;++x) {
+            source.energy[size_t(300)*source.width+x]=.25f;
+            source.timbre[size_t(300)*source.width+x]=WaveMix{0,0,1,1,0,0}.scaled(.25f);
+        }
+        for(int x=230;x<260;++x) {
+            source.energy[size_t(300)*source.width+x]=.2f;
+            source.timbre[size_t(300)*source.width+x]=WaveMix{0,1,0,0,1,0}.scaled(.2f);
+        }
+        source.layers.emplace_back();source.layers.back().energy[size_t(350)*source.width+60]=.3f;
+        auto unchanged=source;
+        CanvasWorker canvas,expectedWorker;CanvasWorker::View view{0,2,0,float(Spectrogram::rows-1),400,false,false};CanvasWorker::Cursor cursor;
+        canvas.request(source,view,cursor,1);
+        until([&] {return bool(canvas.snapshot());},"Initial selection preview canvas did not publish");
+        auto initial=canvas.snapshot();
+        CanvasWorker::Move move{true,0,0,Spectrogram::sampleRate/2,Spectrogram::sampleRate};
+        canvas.request(source,view,cursor,1,false,nullptr,&move);
+        move.at+=4800;canvas.request(source,view,cursor,1,false,nullptr,&move);
+        until([&] {auto frame=canvas.snapshot();return frame && frame->move==move;},"Latest selection drag must publish without a document revision");
+        auto expected=source;moveSelection(expected,move.first,move.last,move.at);
+        expectedWorker.request(expected,view,cursor,1);
+        until([&] {return bool(expectedWorker.snapshot());},"Expected selection move did not render");
+        check(canvas.snapshot()->pixels==expectedWorker.snapshot()->pixels &&
+              canvas.snapshot()->panField.directions==expectedWorker.snapshot()->panField.directions,
+              "Drag preview must remove source, mix destination and preserve other layers/pan exactly like the drop");
+        check(source.sameSnapshot(unchanged),"Selection drag preview must never mutate the source document");
+        check(canvas.snapshot()->document && *canvas.snapshot()->document==expected && canvas.snapshot()->documentChanged,
+              "A floating frame must publish a separate composed document for playback and explicit commit");
+        auto clipboard=std::make_shared<const SelectionClip>(copySelection(source,0,Spectrogram::sampleRate/2));
+        FloatingSelection floating;floating.beginPaste(source,0,clipboard,Spectrogram::sampleRate);
+        CanvasWorker::Move paste{true,0,0,clipboard->samples,floating.at};paste.pasted=clipboard;paste.session=floating.session;
+        canvas.request(*floating.source,view,cursor,1,false,nullptr,&paste);
+        until([&] {return canvas.snapshot()->move==paste;},"Floating paste must publish a separately mixed document");
+        auto pasted=source;pasteSelection(pasted,*clipboard,paste.at);
+        check(canvas.snapshot()->document && *canvas.snapshot()->document==pasted && source.sameSnapshot(unchanged),
+              "Floating paste must mix only into its temporary layer and leave the original untouched");
+        floating.clear();check(!floating.active() && source.sameSnapshot(unchanged),"Cancelling a float must discard the temporary layer without undoing another edit");
+        floating.beginMove(source,0,0,Spectrogram::sampleRate/2);
+        check(floating.active() && floating.source->sameSnapshot(source) && !floating.pasted,"A new move must capture its immutable original layer");
+        floating.clear();
+
+        move.at=move.first;canvas.request(source,view,cursor,1,false,nullptr,&move);
+        until([&] {return canvas.snapshot()->move==move;},"Returning the drag to its origin must publish");
+        check(canvas.snapshot()->pixels==initial->pixels,"A stationary move must retain the original pixels");
+        canvas.request(source,view,cursor,1);
+        until([&] {return !canvas.snapshot()->move.enabled;},"Cancelling a drag must discard the preview without changing the document revision");
+        check(canvas.snapshot()->pixels==initial->pixels,"Ending a preview must restore the clean canvas");
     }
     auto path=std::filesystem::temp_directory_path()/("sketchbook-preference-worker-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ini");
     Preferences latest;latest.drawBrush.radius=63;

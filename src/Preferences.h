@@ -15,7 +15,7 @@ struct ToolHotkey {
     int modifiers=0; // Ctrl=1, Shift=2, Alt=4; independent of the window backend.
     bool operator==(const ToolHotkey&) const = default;
 };
-inline constexpr std::array<ToolHotkey,4> defaultToolHotkeys={ToolHotkey{'v',0},{'b',0},{'e',0},{0,0}};
+inline constexpr std::array<ToolHotkey,5> defaultToolHotkeys={ToolHotkey{'v',0},{'b',0},{'e',0},{0,0},{'s',0}};
 struct Brush {
     float radius=14, softness=0.65f;
     bool erase=false, pressureOpacity=true;
@@ -32,10 +32,10 @@ struct Preferences {
     float pickerRotation=0;
     Brush drawBrush,eraserBrush{24,0.65f,true};
     bool eraseTool=false,loop=false,showSpectrogram=false,spectrumMode=false,suppressConversionWarning=false;
-    bool selectTool=false,showToolsPanel=true;
+    bool selectTool=false,lassoTool=false,showToolsPanel=true;
     int toolsEdge=0;
     float toolsX=80,toolsY=80;
-    std::array<ToolHotkey,4> toolHotkeys=defaultToolHotkeys;
+    std::array<ToolHotkey,5> toolHotkeys=defaultToolHotkeys;
     float volume=1,pitchBottom=PitchViewport::initialBottom,pitchZoom=PitchViewport::initialZoom;
     float timeStart=0,timeZoom=TimeViewport::initialZoom,tempo=90;
     int meter=2;

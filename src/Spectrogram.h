@@ -97,6 +97,9 @@ struct Spectrogram {
     PagedGrid<float> energy{columns,rows,0.0f};
     // Empty means the original pure-sine canvas. Otherwise stores RGB densities.
     PagedGrid<WaveMix> timbre;
+    // Independent surviving retained audio. -1 infers legacy coverage from
+    // energy/reference; explicit gains can only decrease while painting.
+    PagedGrid<float> retainedGain;
     // Immutable source and baseline are shared by history/worker snapshots.
     std::shared_ptr<const std::vector<float>> sourcePcm;
     // Optional right channel. A missing right channel duplicates the mono source.
@@ -105,9 +108,23 @@ struct Spectrogram {
     int sourceOffset=0,sourceEnd=0; // Retained source range [offset, end), independent of clip growth.
     float at(int x, int y) const { return x>=0 && x<width?energy[y * width + x]:0.0f; }
     float sample(float column,int row) const;
-    float paintedAt(int x,int row) const {return std::max(0.0f,at(x,row)-(sourcePcm && reference?reference->at(x,row):0));}
+    float retainedAt(int x,int row) const {
+        if(!sourcePcm || !reference || x<0 || x>=width) return 0;
+        float base=reference->at(x,row);
+        float gain=retainedGain.empty()?-1:retainedGain[size_t(row)*width+x];
+        return gain<0?std::min(at(x,row),base):base*gain;
+    }
+    float sampleRetained(float column,int row) const {
+        if(column<0 || column>=width) return 0;
+        int x=int(column);return std::lerp(retainedAt(x,row),retainedAt(x+1,row),column-x);
+    }
+    static float retainedAfter(float before,float previous,float next,float opacity,bool erase) {
+        if(erase && previous==next) return before;
+        return erase?(previous>0?before*next/previous:0):std::min(before,std::max(0.0f,next-opacity));
+    }
+    float paintedAt(int x,int row) const {return std::max(0.0f,at(x,row)-retainedAt(x,row));}
     WaveMix colorAt(int x,int row) const {return x>=0 && x<width?((timbre.empty() || !timbre.has(size_t(row)*width+x))?WaveMix{0,0,paintedAt(x,row)}:timbre[size_t(row)*width+x]):WaveMix{0,0,0};}
-    WaveMix blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row) const;
+    WaveMix blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row,float oldRetained=-1,float newRetained=-1) const;
     WaveMix sampleColor(float column,int row) const;
     void enableColor();
     float seconds() const {return float(mixedLength())/sampleRate;}

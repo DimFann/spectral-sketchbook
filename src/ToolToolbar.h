@@ -53,7 +53,7 @@ public:
             if(!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {edge=candidate;dragging=false;}
         }
         if(edge>=0) horizontal=edge>=2;
-        ImRect bounds=edge>=0?strip(vp,edge):ImRect(floatingPos,{floatingPos.x+(horizontal?141:34),floatingPos.y+(horizontal?34:141)});
+        ImRect bounds=edge>=0?strip(vp,edge):ImRect(floatingPos,{floatingPos.x+(horizontal?174:34),floatingPos.y+(horizontal?34:174)});
         if(edge==0) {inside.WorkPos.x+=34;inside.WorkSize.x-=34;}
         if(edge==1) inside.WorkSize.x-=34;
         if(edge==2) {inside.WorkPos.y+=34;inside.WorkSize.y-=34;}

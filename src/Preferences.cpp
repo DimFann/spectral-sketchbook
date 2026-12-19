@@ -47,7 +47,7 @@ void boolean(std::string_view text,bool& value) {
 Preferences Preferences::load(const std::filesystem::path& path) {
     Preferences p;
     std::ifstream in(path);
-    std::string line;
+    std::string line;bool lassoKeySeen=false;
     while(std::getline(in,line)) {
         auto split=line.find('=');if(split==std::string::npos) continue;
         auto key=trim(std::string_view(line).substr(0,split));
@@ -78,12 +78,14 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="eraser.pressure_opacity") boolean(value,p.eraserBrush.pressureOpacity);
         else if(key=="active_eraser") boolean(value,p.eraseTool);
         else if(key=="active_select") boolean(value,p.selectTool);
+        else if(key=="active_lasso") boolean(value,p.lassoTool);
         else if(key=="ui.show_tools_panel") boolean(value,p.showToolsPanel);
         else if(key=="ui.tools_edge") integer(value,p.toolsEdge,-1,3);
         else if(key=="ui.tools_x") number(value,p.toolsX,0,16384);
         else if(key=="ui.tools_y") number(value,p.toolsY,0,16384);
         else if(key.starts_with("hotkey.")) {
-            constexpr std::array names={"select","brush","erase","sample"};
+            if(key=="hotkey.lasso.key") lassoKeySeen=true;
+            constexpr std::array names={"select","brush","erase","sample","lasso"};
             for(size_t i=0;i<names.size();++i) {
                 if(key==std::string("hotkey.")+names[i]+".key") {
                     uint32_t parsed=0;if(parse(value,parsed) && parsed<=0x7fffffffu) p.toolHotkeys[i].key=parsed;
@@ -106,6 +108,7 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="window.position") boolean(value,p.windowPosition);
         else if(key=="window.maximized") boolean(value,p.maximized);
     }
+    if(!lassoKeySeen) for(size_t i=0;i<4;++i) if(p.toolHotkeys[i]==p.toolHotkeys[4]) p.toolHotkeys[i].key=0;
     if(p.drawBrush.wave.triangleDensity<0) p.drawBrush.wave.triangleDensity=-1;
     float waveTotal=p.drawBrush.wave.total();
     if(waveTotal<=0 || std::abs(waveTotal-1)>.000001f) p.drawBrush.wave=p.drawBrush.wave.normalized();
@@ -143,6 +146,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"eraser.pressure_opacity="<<eraserBrush.pressureOpacity<<'\n'
        <<"active_eraser="<<eraseTool<<'\n'
        <<"active_select="<<selectTool<<'\n'
+        <<"active_lasso="<<lassoTool<<'\n'
        <<"ui.show_tools_panel="<<showToolsPanel<<'\n'
        <<"ui.tools_edge="<<toolsEdge<<'\n'
        <<"ui.tools_x="<<toolsX<<'\n'<<"ui.tools_y="<<toolsY<<'\n'
@@ -154,7 +158,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"window.width="<<windowWidth<<'\n'<<"window.height="<<windowHeight<<'\n'
        <<"window.x="<<windowX<<'\n'<<"window.y="<<windowY<<'\n'
        <<"window.position="<<windowPosition<<'\n'<<"window.maximized="<<maximized<<'\n';
-    constexpr std::array names={"select","brush","erase","sample"};
+    constexpr std::array names={"select","brush","erase","sample","lasso"};
     for(size_t i=0;i<names.size();++i) out<<"hotkey."<<names[i]<<".key="<<toolHotkeys[i].key<<'\n'
         <<"hotkey."<<names[i]<<".modifiers="<<toolHotkeys[i].modifiers<<'\n';
     out.close();

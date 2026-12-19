@@ -30,7 +30,7 @@ double Spectrogram::rowForFrequency(double hz) {
 }
 void Spectrogram::clear() {
     energy.reset(width,rowCount(),0.0f);
-    timbre.clear();phaseSeeds.clear();phaseRows.clear();
+    timbre.clear();retainedGain.clear();phaseSeeds.clear();phaseRows.clear();
     sourcePcm.reset();sourceRightPcm.reset();reference.reset();sourceOffset=0;sourceEnd=0;
 }
 float Spectrogram::sample(float column,int row) const {
@@ -45,13 +45,14 @@ void Spectrogram::enableColor() {
     if(!timbre.empty()) return;
     timbre.reset(width,rowCount(),{0,0,0});
 }
-WaveMix Spectrogram::blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row) const {
-    float baseline=sourcePcm && reference?reference->at(x,row):0;
-    return compositeWave(existing,std::max(0.0f,previous-baseline),std::max(0.0f,next-baseline),
-                         std::max(0.0f,opacity-baseline),paint,erase);
+WaveMix Spectrogram::blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row,float oldRetained,float newRetained) const {
+    if(oldRetained<0) oldRetained=retainedAt(x,row);
+    if(newRetained<0) newRetained=retainedAfter(oldRetained,previous,next,opacity,erase);
+    return compositeWave(existing,std::max(0.0f,previous-oldRetained),std::max(0.0f,next-newRetained),opacity,paint,erase);
 }
 bool Spectrogram::operator==(const Spectrogram& other) const {
     if(spectralMode!=other.spectralMode || layers!=other.layers || layerName!=other.layerName || layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed) return false;
+    if(retainedGain!=other.retainedGain) return false;
     if(phaseSeeds!=other.phaseSeeds || phaseRows!=other.phaseRows) return false;
     if(width!=other.width || lengthSamples!=other.lengthSamples || energy!=other.energy ||
        sourceOffset!=other.sourceOffset || sourceEnd!=other.sourceEnd) return false;
@@ -68,12 +69,12 @@ bool Spectrogram::sameSnapshot(const Spectrogram& other) const {
     if(width!=other.width || lengthSamples!=other.lengthSamples || spectralMode!=other.spectralMode || layerName!=other.layerName ||
        layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed ||
        sourcePcm!=other.sourcePcm || sourceRightPcm!=other.sourceRightPcm || reference!=other.reference || sourceOffset!=other.sourceOffset || sourceEnd!=other.sourceEnd ||
-       !energy.shares(other.energy) || !timbre.shares(other.timbre) || !phaseSeeds.shares(other.phaseSeeds) || !phaseRows.shares(other.phaseRows) || layers.size()!=other.layers.size()) return false;
+       !energy.shares(other.energy) || !retainedGain.shares(other.retainedGain) || !timbre.shares(other.timbre) || !phaseSeeds.shares(other.phaseSeeds) || !phaseRows.shares(other.phaseRows) || layers.size()!=other.layers.size()) return false;
     for(size_t i=0;i<layers.size();++i) if(!layers[i].sameSnapshot(other.layers[i])) return false;
     return true;
 }
 size_t Spectrogram::retainedBytesComparedTo(const Spectrogram& next) const {
-    size_t bytes=sizeof(Spectrogram)+energy.retainedBytesComparedTo(next.energy)+timbre.retainedBytesComparedTo(next.timbre)+
+    size_t bytes=sizeof(Spectrogram)+energy.retainedBytesComparedTo(next.energy)+retainedGain.retainedBytesComparedTo(next.retainedGain)+timbre.retainedBytesComparedTo(next.timbre)+
         phaseSeeds.retainedBytesComparedTo(next.phaseSeeds)+phaseRows.retainedBytesComparedTo(next.phaseRows);
     if(sourcePcm && sourcePcm!=next.sourcePcm) bytes+=sourcePcm->size()*sizeof(float);
     if(sourceRightPcm && sourceRightPcm!=next.sourceRightPcm) bytes+=sourceRightPcm->size()*sizeof(float);
@@ -82,9 +83,18 @@ size_t Spectrogram::retainedBytesComparedTo(const Spectrogram& next) const {
     return bytes;
 }
 void Spectrogram::resizeWidth(int count) {
-    count=std::max(1,count);if(count==width && energy.size()==size_t(count)*rowCount()) return;
+    count=std::max(1,count);
+    // Vector-backed converted/imported payloads start in linear storage. Lay
+    // them out at the OLD stride before changing width, or rows are misplaced.
+    energy.reshape(width,rowCount());
+    if(!timbre.empty()) timbre.reshape(width,rowCount());
+    if(!retainedGain.empty()) retainedGain.reshape(width,rowCount());
+    if(!phaseSeeds.empty()) phaseSeeds.reshape(width,rowCount());
+    if(!phaseRows.empty()) phaseRows.reshape(width,rowCount());
+    if(count==width) return;
     energy.reshape(count,rowCount());
     if(!timbre.empty()) timbre.reshape(count,rowCount());
+    if(!retainedGain.empty()) retainedGain.reshape(count,rowCount());
     if(!phaseSeeds.empty()) phaseSeeds.reshape(count,rowCount());
     if(!phaseRows.empty()) phaseRows.reshape(count,rowCount());
     width=count;
@@ -149,6 +159,13 @@ void Spectrogram::truncateBefore(int cut) {
         }
         next.reference=std::move(baseline);
     }
+    if(!retainedGain.empty() && next.reference && next.sourcePcm) {
+        next.retainedGain.reset(next.width,next.rowCount(),-1);
+        for(int row=0;row<next.rowCount();++row) for(int x=0;x<next.width;++x) {
+            float base=next.reference->at(x,row),kept=next.lengthSamples?sampleRetained(x+offset,row):0;
+            next.retainedGain[size_t(row)*next.width+x]=base>0?std::clamp(kept/base,0.0f,1.0f):0;
+        }
+    }
     if(!next.timbre.empty() && next.reference && next.sourcePcm) {
         // Interpolating across an erased/imported boundary can cancel the
         // signed amplitude delta; keep interpolated color inside the remainder.
@@ -176,12 +193,21 @@ bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft,
     bool coloredPaint=!erase && (paint.r>0 || paint.g>0 || paint.left>0 || paint.right>0 || paint.triangleDensity>=0);
     raster.visitIf([&](int col,int row) {return !erase || at(col,row)>0;},[&](int col,int row,float opacity) {
         size_t index=size_t(row)*width+col;
-        float previous=at(col,row),v=previous;auto previousColor=colorAt(col,row);
+        float previous=at(col,row),v=previous,oldRetained=retainedAt(col,row);auto previousColor=colorAt(col,row);
         // Max compositing preserves pressure regardless of event rate or slow strokes.
         v=compositeBrush(v,opacity,erase);changed|=v!=previous;
+        float newRetained=retainedAfter(oldRetained,previous,v,opacity,erase);
+        const auto& gains=retainedGain;
+        float oldGain=gains.empty()?-1:gains[index];
+        bool freezeLegacy=v!=previous && oldGain<0;
+        if(sourcePcm && reference && reference->at(col,row)>0 && (newRetained!=oldRetained || freezeLegacy) && (erase?opacity>0:opacity>=minimumEnergy)) {
+            float gain=std::clamp(newRetained/reference->at(col,row),0.0f,1.0f);
+            if(retainedGain.empty()) retainedGain.reset(width,rowCount(),-1);
+            if(oldGain!=gain) {retainedGain[index]=gain;changed=true;}
+        }
         if(v!=previous) energy[index]=v;
         if((!timbre.empty() || coloredPaint) && (erase?opacity>0:opacity>=minimumEnergy)) {
-            auto next=blendColor(previousColor,previous,v,opacity,paint,erase,col,row);
+            auto next=blendColor(previousColor,previous,v,opacity,paint,erase,col,row,oldRetained,newRetained);
             if(previousColor!=next) {changed=true;if(timbre.empty()) enableColor();timbre[index]=next;}
         }
         if(!erase && opacity>=minimumEnergy && paintedAt(col,row)>0 && (opacity>=previous || previousColor!=colorAt(col,row))) {
@@ -198,7 +224,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
     if(spectralMode==enabled) return;
     const auto& existingEnergy=energy;
     if(!reference && std::none_of(existingEnergy.begin(),existingEnergy.end(),[](float value) {return value>0;})) {
-        spectralMode=enabled;energy.assign(size_t(width)*rowCount(),0);timbre.clear();phaseSeeds.clear();phaseRows.clear();return;
+        spectralMode=enabled;energy.assign(size_t(width)*rowCount(),0);retainedGain.clear();timbre.clear();phaseSeeds.clear();phaseRows.clear();return;
     }
     const bool oldMode=spectralMode;
     const int oldRows=rowCount(),newRows=enabled?spectrumRows:rows;
@@ -236,7 +262,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
         for(int row=0;row<oldRows;++row) for(int x=0;x<width;++x) {
             if(control && x==0) control->checkpoint();
             float base=retained?reference->at(x,row):0;
-            float ratio=base>0?std::min(at(x,row),base)/base:0;
+            float ratio=base>0?retainedAt(x,row)/base:0;
             auto added=colorAt(x,row),original=retained?reference->colorAt(x,row).scaled(ratio):WaveMix{0,0,0};
             canvasColors[size_t(row)*width+x]=WaveMix::add(added,original);
             canvasGray[size_t(row)*width+x]=retained?reference->grayAt(x,row)*ratio:0;
@@ -273,7 +299,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
         }
     }
     if(control) control->checkpoint();
-    energy=std::move(converted);timbre.clear();phaseSeed=0;phaseSeeds.clear();phaseRows.clear();spectralMode=enabled;
+    energy=std::move(converted);retainedGain.clear();timbre.clear();phaseSeed=0;phaseSeeds.clear();phaseRows.clear();spectralMode=enabled;
     sourcePcm=std::move(preserved);sourceRightPcm=std::move(preservedRight);sourceOffset=preservedOffset;sourceEnd=preservedEnd;reference=std::move(baseline);
     if(control) {control->phase=ImportPhase::Complete;control->report(1);}
 }
@@ -305,7 +331,7 @@ void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,b
         float column=float(center)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate;
         std::fill(bins.begin(),bins.end(),std::complex<float>{});bool any=false;
         for(int row:active) {
-            float base=imported?image.reference->sample(column,row):0;
+            float base=imported?image.sampleRetained(column,row):0;
             float amplitude=std::max(0.0f,image.sample(column,row)-base)*.035f;
             if(channel) amplitude*=image.sampleColor(column,row).channelGain(channel);
             if(amplitude<=0) continue;
@@ -340,7 +366,7 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
         if(control) {control->checkpoint();control->report((imported?.94f:.85f)+(imported?.04f:.13f)*row/Spectrogram::rows);}
         int activeFirst=lastColumn+1,activeLast=-1;
         for(int x=firstColumn; x<=lastColumn; ++x) {
-            float baseline=imported?image.reference->at(x,row):0;
+            float baseline=imported?image.retainedAt(x,row):0;
             if(image.at(x,row)>baseline) {activeFirst=std::min(activeFirst,x);activeLast=x;}
         }
         if(activeLast<0) continue;
@@ -378,7 +404,7 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
             if(control && (i&4095)==0) control->checkpoint();
             float t=float(i)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate;
             float a=image.sample(t,row);
-            if(imported) a=std::max(0.0f,a-image.reference->sample(t,row));
+            if(imported) a=std::max(0.0f,a-image.sampleRetained(t,row));
             auto mix=colored || (channel && panned)?image.sampleColor(t,row):WaveMix{};
             if(channel && panned) a*=mix.channelGain(channel);
             float wave=colored?bank->sample(mix,float(cycle),float(s),level):float(s);

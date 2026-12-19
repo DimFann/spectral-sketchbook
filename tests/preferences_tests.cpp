@@ -14,8 +14,8 @@ int main() {
     check(Preferences::load(path)==Preferences{},"Missing preferences must use defaults");
     Preferences prefs;prefs.suppressConversionWarning=true;prefs.showSpectrogram=true;prefs.drawBrush.randomPhase=true;
     check(prefs.toolHotkeys==defaultToolHotkeys && prefs.showToolsPanel && !prefs.selectTool,"Tools must start visible with default bindings and brush selected");
-    prefs.toolHotkeys={ToolHotkey{'q',2},{'d',0},{'r',4},{'i',0}};
-    prefs.selectTool=true;prefs.showToolsPanel=false;
+    prefs.toolHotkeys={ToolHotkey{'q',2},{'d',0},{'r',4},{'i',0},{'s',0}};
+    prefs.selectTool=false;prefs.lassoTool=true;prefs.showToolsPanel=false;
     prefs.pickerSnapNearest=false;prefs.pickerFreeSpin=true;prefs.pickerRotation=5.375f;
     prefs.toolsEdge=3;prefs.toolsX=240;prefs.toolsY=180;
     check(prefs.pitchZoom==3 && prefs.timeZoom==.87f,"New sessions must use 3x canvas zoom and 0.87x horizontal scale");
@@ -55,6 +55,11 @@ int main() {
     check(safe.save(path,error),"Could not restore malformed-data test result");
     check(!prefs.save(directory/"missing"/"prefs.ini",error) && !error.empty(),"Save failure must report an error");
     check(Preferences::load(path)==safe,"A failed save must leave existing preferences intact");
+    auto legacyHotkeys=directory/"legacy-hotkeys.ini";
+    {std::ofstream file(legacyHotkeys);file<<"hotkey.brush.key=115\n";}
+    auto migrated=Preferences::load(legacyHotkeys);
+    check(migrated.toolHotkeys[4]==ToolHotkey{'s',0} && migrated.toolHotkeys[1].key==0,"The requested S shortcut must activate Lasso when migrating an older conflicting tool binding");
+    std::filesystem::remove(legacyHotkeys);
     std::filesystem::remove(path);std::filesystem::remove(directory);
     std::cout<<"Preferences checks passed: round-trip, overwrite, Unicode path, missing/malformed data, clamping, failed save.\n";
 }

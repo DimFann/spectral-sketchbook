@@ -77,7 +77,7 @@ int main() {
         for(int y=raster.firstRow;y<raster.firstRow+raster.rowCount;++y) for(int x=0;x<Spectrogram::columns;++x) {
             int row=Spectrogram::rows-1-y;CanvasColumn column(start,span,x);
             auto sample=sampleCanvas(image,stamp && stamp->affectsRow(row)?stamp:nullptr,row,column);
-            float base=image.sourcePcm && image.reference?image.reference->sample(sample.column,row):0;
+            float base=sample.baseline;
             check(raster.pixels[size_t(y)*Spectrogram::columns+x]==color(sample.energy,sample.density,base),"Cached canvas differs from uncached rendering");
         }
     };
