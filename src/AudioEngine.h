@@ -16,13 +16,14 @@ public:
     AudioEngine();
     ~AudioEngine();
     void requestRender(const Spectrogram& image,bool paintUpdate=false);
-    void installImport(std::vector<float> audio);
+    void installImport(std::vector<float> audio,std::vector<float> right={});
     void seek(float seconds);
     void toggle();
     bool exportWav(const std::filesystem::path& path) const;
     std::shared_ptr<const std::vector<float>> samples() const {
         auto snapshot=pcm.load();return {snapshot,&snapshot->samples};
     }
+    std::shared_ptr<const std::vector<float>> stereoSamples() const {auto snapshot=pcm.load();return {snapshot,&snapshot->stereo};}
     float duration() const {return float(pcm.load()->size())/Spectrogram::sampleRate;}
     float contentDuration() const {return float(pcm.load()->contentEnd)/Spectrogram::sampleRate;}
     unsigned documentRevision() const {return documentCount.load();}
@@ -35,9 +36,9 @@ public:
     std::atomic<float> gain{1.0f};
 private:
     struct RenderedAudio {
-        std::vector<float> samples;
+        std::vector<float> samples,stereo;
         int contentEnd=0;
-        explicit RenderedAudio(std::vector<float> data);
+        explicit RenderedAudio(std::vector<float> data,std::vector<float> right={});
         size_t size() const {return samples.size();}
         bool empty() const {return samples.empty();}
         float operator[](size_t index) const {return samples[index];}

@@ -20,7 +20,7 @@ private:
     struct Request {std::shared_ptr<State> state;FileAction action;};
     static void SDLCALL chosen(void*,const char* const*,int);
 };
-struct ImportResult {std::optional<Spectrogram> image;std::string error;std::vector<float> audio;bool cancelled=false;};
+struct ImportResult {std::optional<Spectrogram> image;std::string error;std::vector<float> audio;bool cancelled=false;std::vector<float> rightAudio;};
 ImportResult importAudio(const std::string& path,std::shared_ptr<ImportControl> control={});
 ImportResult openProjectAudio(const std::string& path,std::shared_ptr<ImportControl> control);
 bool isAudioImportPath(const std::string& path);

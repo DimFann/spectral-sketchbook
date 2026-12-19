@@ -23,7 +23,7 @@ public:
     struct Snapshot {std::shared_ptr<const Spectrogram> image;unsigned revision;bool updating;};
     SpectrumView():worker([this] {
         MagnitudeCache cache;
-        SynthesisCache visibleMix;
+        SynthesisCache visibleLeft(-1),visibleRight(1);
         for(;;) {
             std::unique_lock lock(mutex);changed.wait(lock,[&]{return quit || bool(pending) || bool(pendingVisible);});
             if(quit) return;
@@ -33,7 +33,9 @@ public:
                 if(document) {
                     auto visible=*document;
                     for(int i=0;i<visible.layerCount();++i) visible.layer(i).muted|=!visible.layer(i).visible;
-                    pcm=std::make_shared<const std::vector<float>>(visibleMix.render(visible));
+                    auto left=visibleLeft.render(visible),right=visible.hasStereo()?visibleRight.render(visible):left;
+                    for(size_t i=0;i<left.size();++i) left[i]=(left[i]+right[i])*.5f;
+                    pcm=std::make_shared<const std::vector<float>>(std::move(left));
                 }
                 next=cache.analyze(pcm,&control);
             }

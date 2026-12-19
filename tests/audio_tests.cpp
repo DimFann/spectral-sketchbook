@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "SoundPalette.h"
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -69,6 +70,15 @@ int main() {
         check(bytes(log)==bytes(linear),"Logarithmic and Linear WAV exports must be byte-identical after conversion");
         preserved.setSpectralMode(false);audio.requestRender(preserved);until([&]{return !audio.rendering;},"Round-trip audio did not render");
         check(*audio.samples()==exact,"Round-trip mode switch must preserve published playback samples");
+        Spectrogram stereo;stereo.lengthSamples=12000;
+        stereo.stamp(100,100,400,400,12,0,.7f,false,0,Spectrogram::rows-1,0,.25f,pickerWave(0,1));
+        audio.requestRender(stereo);until([&]{return !audio.rendering;},"Stereo paint did not render");
+        auto channels=audio.stereoSamples();bool rightSignal=false;
+        check(channels->size()==24000 && audio.duration()==.25f,"Stereo duration must count frames rather than interleaved samples");
+        for(size_t i=0;i<channels->size();i+=2) {check((*channels)[i]==0,"Hard-right paint leaked into left playback channel");rightSignal|=(*channels)[i+1]!=0;}
+        check(rightSignal && audio.exportWav(linear),"Stereo paint or export is silent");
+        auto stereoBytes=bytes(linear);
+        check(stereoBytes.size()==44+12000*4 && stereoBytes[22]==2 && stereoBytes[32]==4,"WAV must contain two channels and four bytes per PCM16 frame");
         std::filesystem::remove(log);std::filesystem::remove(linear);std::filesystem::remove(directory);
         Spectrogram painted;
         for(int x=0;x<80;++x) painted.energy[int(Spectrogram::rowForMidi(69))*painted.width+x]=.5f;

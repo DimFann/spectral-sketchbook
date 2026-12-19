@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include "WaveMix.h"
+#include "SoundPalette.h"
 #include "PitchViewport.h"
 #include "TimeViewport.h"
 #include "EditHistory.h"
@@ -26,6 +27,7 @@ struct Brush {
     bool operator==(const Brush&) const = default;
 };
 struct Preferences {
+    ColorVision colorVision=ColorVision::Off;
     Brush drawBrush,eraserBrush{24,0.65f,true};
     bool eraseTool=false,loop=false,showSpectrogram=false,spectrumMode=false,suppressConversionWarning=false;
     bool selectTool=false,showToolsPanel=true;

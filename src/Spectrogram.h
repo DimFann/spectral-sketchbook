@@ -82,6 +82,12 @@ struct Spectrogram {
     Spectrogram& selected() {return layer(std::clamp(selectedLayer,0,int(layers.size())));}
     const Spectrogram& selected() const {return layer(std::clamp(selectedLayer,0,int(layers.size())));}
     int layerCount() const {return 1+int(layers.size());}
+    bool hasStereo() const {
+        if(sourceRightPcm) return true;
+        for(auto c:timbre) if(c.left!=c.right) return true;
+        for(const auto& layer:layers) if(layer.hasStereo()) return true;
+        return false;
+    }
     int mixedLength() const {int count=lengthSamples;for(const auto& l:layers) count=std::max(count,l.lengthSamples);return count;}
     static double rowPhase(int row,uint32_t seed) {
         if(!seed) return 0;
@@ -93,6 +99,8 @@ struct Spectrogram {
     PagedGrid<WaveMix> timbre;
     // Immutable source and baseline are shared by history/worker snapshots.
     std::shared_ptr<const std::vector<float>> sourcePcm;
+    // Optional right channel. A missing right channel duplicates the mono source.
+    std::shared_ptr<const std::vector<float>> sourceRightPcm;
     std::shared_ptr<const SpectralReference> reference;
     int sourceOffset=0,sourceEnd=0; // Retained source range [offset, end), independent of clip growth.
     float at(int x, int y) const { return x>=0 && x<width?energy[y * width + x]:0.0f; }
@@ -118,6 +126,6 @@ struct Spectrogram {
                float timeStart=0,float timeSpan=2,WaveMix paint={},uint32_t strokeSeed=0);
     void clear();
 };
-std::vector<float> synthesize(const Spectrogram& image,ImportControl* control=nullptr);
-std::vector<float> synthesizeLayer(const Spectrogram& image,ImportControl* control=nullptr);
+std::vector<float> synthesize(const Spectrogram& image,ImportControl* control=nullptr,int channel=0);
+std::vector<float> synthesizeLayer(const Spectrogram& image,ImportControl* control=nullptr,int channel=0);
 }

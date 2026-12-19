@@ -8,16 +8,22 @@
 #include "AudioContent.h"
 
 namespace drawdaw {
-AudioEngine::RenderedAudio::RenderedAudio(std::vector<float> data)
-    :samples(std::move(data)),contentEnd(findContentEnd(samples)) {}
+AudioEngine::RenderedAudio::RenderedAudio(std::vector<float> data,std::vector<float> right)
+    :samples(std::move(data)),contentEnd(findContentEnd(samples)) {
+    if(!right.empty()) contentEnd=std::max(contentEnd,findContentEnd(right));
+    stereo.resize(samples.size()*2);
+    for(size_t i=0;i<samples.size();++i) {
+        float l=samples[i],r=right.empty()?l:right[i];stereo[2*i]=l;stereo[2*i+1]=r;samples[i]=(l+r)*.5f;
+    }
+}
 AudioEngine::AudioEngine() {
     pcm.store(std::make_shared<const RenderedAudio>(std::vector<float>(Spectrogram::sampleCount,0.0f)));
-    SDL_AudioSpec spec{SDL_AUDIO_F32,1,Spectrogram::sampleRate};
+    SDL_AudioSpec spec{SDL_AUDIO_F32,2,Spectrogram::sampleRate};
     stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,feed,this);
     if(!stream) error=SDL_GetError();
     else if(!SDL_ResumeAudioStreamDevice(stream)) { error=SDL_GetError(); SDL_DestroyAudioStream(stream); stream=nullptr; }
     worker=std::thread([this] {
-        SynthesisCache cache;
+        SynthesisCache left(-1),right(1);
         for(;;) {
             std::unique_lock lock(mutex);
             changed.wait(lock,[this]{return quit || bool(pending);});
@@ -25,7 +31,8 @@ AudioEngine::AudioEngine() {
             auto image=std::move(pending);
             unsigned epoch=renderEpoch;
             lock.unlock();
-            auto result=std::make_shared<const RenderedAudio>(cache.render(*image));
+            auto l=left.render(*image),r=image->hasStereo()?right.render(*image):l;
+            auto result=std::make_shared<const RenderedAudio>(std::move(l),std::move(r));
             lock.lock();
             // Publish intermediate results too: sustained drawing must not starve
             // playback just because another newer snapshot is waiting.
@@ -46,8 +53,8 @@ void AudioEngine::requestRender(const Spectrogram& image,bool paintUpdate) {
     { std::lock_guard lock(mutex);pending.swap(snapshot);++requestCount;if(!paintUpdate) ++documentCount;rendering=true; }
     changed.notify_one();
 }
-void AudioEngine::installImport(std::vector<float> audio) {
-    auto ready=std::make_shared<const RenderedAudio>(std::move(audio));
+void AudioEngine::installImport(std::vector<float> audio,std::vector<float> right) {
+    auto ready=std::make_shared<const RenderedAudio>(std::move(audio),std::move(right));
     std::lock_guard lock(mutex);
     ++renderEpoch;++requestCount;++documentCount;pending.reset();
     if(stream) SDL_LockAudioStream(stream);
@@ -78,31 +85,35 @@ void SDLCALL AudioEngine::feed(void* data, SDL_AudioStream* stream, int addition
     }
     const float targetGain=self.gain.load();
     std::array<float,1024> buffer{};
-    int remaining=(additional+int(sizeof(float))-1)/int(sizeof(float));
+    constexpr int frameBytes=2*sizeof(float);
+    int remaining=(additional+frameBytes-1)/frameBytes;
     int pos=self.cursor.load();
     int end=audio->contentEnd;
     bool stopPlayback=false;
     if(pos>=end) pos=self.playing && self.loop && end>0?0:end;
     while(remaining>0) {
-        int n=std::min(remaining,int(buffer.size()));
+        int n=std::min(remaining,int(buffer.size()/2));
         for(int i=0;i<n;++i) {
-            buffer[i]=0;
+            buffer[2*i]=buffer[2*i+1]=0;
             if(!self.playing) continue;
             if(pos>=end) {
                 if(self.loop && end>0) pos=0;
-                else {stopPlayback=true; continue;}
+                else {stopPlayback=true;continue;}
             }
-            float sample=(*audio)[pos];
-            if(self.fadeRemaining>0) {
-                float mix=1-float(self.fadeRemaining)/fadeSamples;
-                float previous=pos<int(self.previousPcm->size())?(*self.previousPcm)[pos]:0.0f;
-                sample=std::lerp(previous,sample,mix);
-                if(--self.fadeRemaining==0) self.previousPcm.reset();
-            }
+            float mix=self.fadeRemaining>0?1-float(self.fadeRemaining)/fadeSamples:1;
             self.smoothedGain+=(targetGain-self.smoothedGain)*.0045f;
-            buffer[i]=sample*self.smoothedGain;++pos;
+            for(int channel=0;channel<2;++channel) {
+                float sample=audio->stereo[size_t(pos)*2+channel];
+                if(self.fadeRemaining>0) {
+                    float previous=pos<int(self.previousPcm->size())?self.previousPcm->stereo[size_t(pos)*2+channel]:0;
+                    sample=std::lerp(previous,sample,mix);
+                }
+                buffer[2*i+channel]=sample*self.smoothedGain;
+            }
+            if(self.fadeRemaining>0 && --self.fadeRemaining==0) self.previousPcm.reset();
+            ++pos;
         }
-        SDL_PutAudioStreamData(stream,buffer.data(),n*int(sizeof(float)));
+        SDL_PutAudioStreamData(stream,buffer.data(),n*frameBytes);
         remaining-=n;
     }
     self.cursor=pos;
@@ -113,11 +124,11 @@ bool AudioEngine::exportWav(const std::filesystem::path& path) const {
     std::ofstream out(path,std::ios::binary);
     auto u16=[&](uint16_t v) { char b[2]={char(v),char(v>>8)}; out.write(b,2); };
     auto u32=[&](uint32_t v) { char b[4]={char(v),char(v>>8),char(v>>16),char(v>>24)}; out.write(b,4); };
-    out.write("RIFF",4); u32(36+uint32_t(audio->size()*2)); out.write("WAVEfmt ",8);
-    u32(16); u16(1); u16(1); u32(Spectrogram::sampleRate); u32(Spectrogram::sampleRate*2);
-    u16(2); u16(16); out.write("data",4); u32(uint32_t(audio->size()*2));
+    out.write("RIFF",4); u32(36+uint32_t(audio->size()*4)); out.write("WAVEfmt ",8);
+    u32(16); u16(1); u16(2); u32(Spectrogram::sampleRate); u32(Spectrogram::sampleRate*4);
+    u16(4); u16(16); out.write("data",4); u32(uint32_t(audio->size()*4));
     float volume=gain.load();
-    for(float v:audio->samples) u16(uint16_t(int16_t(std::clamp(v*volume,-1.0f,1.0f)*32767)));
+    for(float v:audio->stereo) u16(uint16_t(int16_t(std::clamp(v*volume,-1.0f,1.0f)*32767)));
     out.flush(); return out.good();
 }
 }

@@ -146,8 +146,8 @@ ImportResult openProjectAudio(const std::string& path,std::shared_ptr<ImportCont
     if(project.cancelled) return {{},{},{},true};
     if(!project.image) return {{},project.error};
     try {
-        auto audio=synthesize(*project.image,control.get());control->checkpoint();
-        return {std::move(project.image),{},std::move(audio)};
+        auto audio=synthesize(*project.image,control.get(),-1),right=synthesize(*project.image,control.get(),1);control->checkpoint();
+        return {std::move(project.image),{},std::move(audio),false,std::move(right)};
     } catch(const ImportCancelled&) {return {{},{},{},true};}
       catch(const std::exception& error) {return {{},error.what()};}
 }

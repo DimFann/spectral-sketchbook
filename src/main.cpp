@@ -285,10 +285,11 @@ struct PointerInput {
             historySamples(packet.samples,image,area,brush,audio);
     }
 };
+ColorVision activeColorVision=ColorVision::Off;
 ImU32 canvasColor(float v,WaveMix mix,float baseline=0) {
     if(v>1) baseline/=v; // Keep new-layer color visible over a saturated import.
     v=std::clamp(v,0.0f,1.0f);
-    auto rgb=mix.display();float original=std::min(v,baseline),painted=v-original;
+    auto rgb=soundColor(mix,activeColorVision);float original=std::min(v,baseline),painted=v-original;
     return IM_COL32(int(14*(1-v)+180*original+255*painted*rgb.r),
                     int(21*(1-v)+180*original+255*painted*rgb.g),
                     int(33*(1-v)+180*original+255*painted*rgb.b),255);
@@ -311,53 +312,57 @@ void drawTimeTicks(ImDrawList* draw,const Rect& bounds,float start,float span,Im
         draw->AddText({std::clamp(x-width*.5f,bounds.min.x+3,bounds.max.x-width-3),bounds.max.y-16},textColor,label);
     }
 }
-bool drawWavePicker(WaveMix& selected,Rect& picker,Rect& waveform) {
+bool drawWavePicker(WaveMix& selected,Rect& picker,Rect& waveform,bool spectrum=false) {
     bool changed=false;ImGui::BeginGroup();
-    float width=std::max(40.0f,ImGui::GetContentRegionAvail().x),inset=6;
+    float width=std::max(40.0f,ImGui::GetContentRegionAvail().x);
     float graphHeight=std::clamp(width*.14f,28.0f,72.0f);
-    float reserve=graphHeight+ImGui::GetTextLineHeight()+ImGui::GetFrameHeight()+ImGui::GetStyle().ItemSpacing.y*4+2;
-    float side=std::max(12.0f,std::min(width-2*inset,std::max(0.0f,ImGui::GetContentRegionAvail().y-reserve-34)*2/std::sqrt(3.0f)));
-    float triangleHeight=side*std::sqrt(3.0f)*.5f;
-    ImVec2 origin=ImGui::GetCursorScreenPos();
-    ImVec2 red{origin.x+width*.5f,origin.y+16},blue{red.x-side*.5f,origin.y+16+triangleHeight},green{red.x+side*.5f,blue.y};
-    ImGui::InvisibleButton("Waveform color",{width,triangleHeight+34});
-    picker={{blue.x-inset,origin.y},{green.x+inset,origin.y+triangleHeight+34}};
-    if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
-        auto p=ImGui::GetIO().MousePos;
-        selected=WaveMix::triangle(std::clamp((p.x-blue.x)/(green.x-blue.x),0.0f,1.0f),std::clamp((p.y-red.y)/(blue.y-red.y),0.0f,1.0f));
-        ImVec2 cyan{red.x,blue.y};
-        auto nearPoint=[&](ImVec2 point) {return std::hypot(p.x-point.x,p.y-point.y)<=7;};
-        if(nearPoint(red) || (p.y<red.y && std::abs(p.x-red.x)<25)) selected={1,0,0};
-        else if(nearPoint(blue)) selected={0,0,1};
-        else if(nearPoint(green)) selected={0,1,0};
-        else if(nearPoint(cyan)) selected={0,.5f,.5f};
-        else if(p.y>blue.y+2) selected=p.x<origin.x+width*.25f?WaveMix{0,0,1}:p.x>origin.x+width*.75f?WaveMix{0,1,0}:WaveMix{0,.5f,.5f};
-        changed=true;
-    }
+    float reserve=graphHeight+ImGui::GetTextLineHeight()*2+ImGui::GetFrameHeight()+ImGui::GetStyle().ItemSpacing.y*6;
+    float height=std::clamp(ImGui::GetContentRegionAvail().y-reserve,112.0f,300.0f);
     auto* dl=ImGui::GetWindowDrawList();
-    auto vertex=[&](WaveMix mix) {return ImVec2{red.x*mix.r+green.x*mix.g+blue.x*mix.b,red.y*mix.r+green.y*mix.g+blue.y*mix.b};};
-    auto tri=[&](WaveMix a,WaveMix b,WaveMix c) {
-        auto uv=ImGui::GetFontTexUvWhitePixel();dl->PrimReserve(3,3);auto index=dl->_VtxCurrentIdx;
-        dl->PrimWriteIdx(ImDrawIdx(index));dl->PrimWriteIdx(ImDrawIdx(index+1));dl->PrimWriteIdx(ImDrawIdx(index+2));
-        dl->PrimWriteVtx(vertex(a),uv,color(1,a));dl->PrimWriteVtx(vertex(b),uv,color(1,b));dl->PrimWriteVtx(vertex(c),uv,color(1,c));
+    ImVec2 header=ImGui::GetCursorScreenPos();
+    dl->AddText(header,muted,"Left");
+    dl->AddText({header.x+(width-ImGui::CalcTextSize("Center").x)*.5f,header.y},muted,"Center");
+    dl->AddText({header.x+width-ImGui::CalcTextSize("Right").x,header.y},muted,"Right");
+    ImGui::Dummy({width,ImGui::GetTextLineHeight()});
+    ImVec2 origin=ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("Waveform and stereo position",{width,height});
+    picker={origin,{origin.x+width,origin.y+height}};
+    auto choose=[&](ImVec2 p) {
+        float x=std::clamp((p.x-origin.x)/width,0.0f,1.0f);
+        if(std::abs(p.x-(origin.x+width*.5f))<=3) x=.5f;
+        return pickerWave(std::clamp(int((p.y-origin.y)/height*4),0,3),x);
     };
-    constexpr int divisions=24;
-    auto mixAt=[](int i,int j) {float r=float(i)/divisions,g=float(j)/divisions;return WaveMix{r,g,std::max(0.0f,1-r-g)};};
-    for(int i=0;i<divisions;++i) for(int j=0;j<divisions-i;++j) {
-        tri(mixAt(i,j),mixAt(i+1,j),mixAt(i,j+1));
-        if(i+j+1<divisions) tri(mixAt(i+1,j),mixAt(i+1,j+1),mixAt(i,j+1));
+    if(ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
+        auto next=choose(ImGui::GetIO().MousePos);changed=next!=selected;selected=next;
     }
-    dl->AddTriangle(red,blue,green,IM_COL32(180,195,210,255),1);
-    auto marker=vertex(selected.normalized());
+    auto swatch=[&](WaveMix wave) {auto c=soundColor(wave,activeColorVision);return IM_COL32(int(c.r*255),int(c.g*255),int(c.b*255),255);};
+    constexpr int columns=64;
+    for(int band=0;band<4;++band) {
+        float y0=origin.y+height*band/4,y1=origin.y+height*(band+1)/4;
+        for(int x=0;x<columns;++x) {
+            auto a=swatch(pickerWave(band,float(x)/columns)),b=swatch(pickerWave(band,float(x+1)/columns));
+            dl->AddRectFilledMultiColor({origin.x+width*x/columns,y0},{origin.x+width*(x+1)/columns,y1},a,b,b,a);
+        }
+        // Text remains readable on every palette, independent of hue perception.
+        ImVec2 label{origin.x+7,y0+5};
+        dl->AddText({label.x+1,label.y+1},IM_COL32(0,0,0,230),waveformNames[band]);
+        dl->AddText(label,IM_COL32(255,255,255,255),waveformNames[band]);
+    }
+    for(int i=1;i<4;++i) dl->AddLine({origin.x,origin.y+height*i/4},{origin.x+width,origin.y+height*i/4},IM_COL32(255,255,255,65));
+    float center=origin.x+width*.5f;
+    dl->AddLine({center,origin.y},{center,origin.y+height},IM_COL32(10,15,22,100),2);
+    dl->AddLine({center,origin.y},{center,origin.y+height},IM_COL32(255,255,255,65));
+    dl->AddRect(picker.min,picker.max,IM_COL32(180,195,210,150));
+    ImVec2 marker{origin.x+width*(selected.pan()+1)*.5f,origin.y+height*(waveformBand(selected)+.5f)/4};
+    marker.x=std::clamp(marker.x,origin.x+5,origin.x+width-5);
     dl->AddCircle(marker,5,IM_COL32(0,0,0,255),24,3);dl->AddCircle(marker,5,IM_COL32(255,255,255,255),24,1.5f);
-    dl->AddText({red.x-10,origin.y},IM_COL32(255,155,155,255),"Saw");
-    dl->AddText({origin.x,blue.y+5},IM_COL32(145,175,255,255),"Sine");
-    dl->AddText({red.x-28,blue.y+5},IM_COL32(150,255,255,255),"Triangle");
-    dl->AddText({origin.x+width-ImGui::CalcTextSize("Square").x,blue.y+5},IM_COL32(150,255,160,255),"Square");
-    ImVec2 chart=ImGui::GetCursorScreenPos();
     auto weights=selected.weights();
     const char* name=weights.saw>.999f?"Sawtooth":weights.square>.999f?"Square":weights.sine>.999f?"Sine":weights.triangle>.999f?"Triangle":"Blend";
-    ImGui::TextDisabled("%s",name);
+    if(spectrum) name="Spectrum";
+    float pan=selected.pan();
+    if(std::abs(pan)<.0001f) ImGui::TextDisabled("%s / Center",name);
+    else ImGui::TextDisabled("%s / %.0f%% %s",name,std::abs(pan)*100,pan<0?"left":"right");
+    ImVec2 chart;
     chart=ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("Wave shape",{width,graphHeight});
     waveform={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
@@ -372,7 +377,8 @@ bool drawWavePicker(WaveMix& selected,Rect& picker,Rect& waveform) {
         float phase=std::fmod(float(i)/120,1.0f);
         samples[i]=bank.sample(selected,phase,std::sin(2*std::numbers::pi_v<float>*phase),level);peak=std::max(peak,std::abs(samples[i]));
     }
-    for(int i=1;i<=240;++i) dl->AddLine(
+    if(spectrum) dl->AddText({chart.x+5,middle-ImGui::GetTextLineHeight()*.5f},muted,"Pan only in Spectrum");
+    else for(int i=1;i<=240;++i) dl->AddLine(
         {chart.x+4+(width-8)*float(i-1)/240,middle-samples[i-1]/peak*(graphHeight*.5f-4)},
         {chart.x+4+(width-8)*float(i)/240,middle-samples[i]/peak*(graphHeight*.5f-4)},IM_COL32(240,245,250,255),1.5f);
     ImGui::EndGroup();return changed;
@@ -448,6 +454,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     Spectrogram image; AudioEngine audio;SpectrumView spectrumView;LayerIcons layerIcons(renderer);
     image.setSpectralMode(savedPreferences.spectrumMode);
     Brush drawBrush=savedPreferences.drawBrush,eraserBrush=savedPreferences.eraserBrush;
+    activeColorVision=savedPreferences.colorVision;
     bool eraseTool=eraserPerformance || savedPreferences.eraseTool,showSpectrogram=savedPreferences.showSpectrogram;
     bool selectTool=savedPreferences.selectTool && !eraserPerformance;
     auto toolHotkeys=savedPreferences.toolHotkeys;
@@ -484,7 +491,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     Uint64 preferencesChangedAt=0,lastSaveAttempt=0;
     auto capturePreferences=[&]() {
         Preferences next=observedPreferences;
-        next.drawBrush=drawBrush;next.eraserBrush=eraserBrush;next.eraseTool=eraseTool;
+        next.colorVision=activeColorVision;next.drawBrush=drawBrush;next.eraserBrush=eraserBrush;next.eraseTool=eraseTool;
         next.selectTool=selectTool;next.showToolsPanel=showToolsPanel;next.toolHotkeys=toolHotkeys;
         next.toolsEdge=toolToolbar.edge;next.toolsX=toolToolbar.floatingPos.x;next.toolsY=toolToolbar.floatingPos.y;
         next.volume=audio.gain;next.loop=audio.loop;next.pitchBottom=pointer.view.bottom;
@@ -1120,8 +1127,8 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(frames==133) pointer.time.setZoom(1);
             if(frames==132) SDL_SetWindowSize(window,1024,720);
             auto pickWave=[&](float x,float y,bool down) {
-                float width=colorPickerControl.w(),height=(width-12)*std::sqrt(3.0f)*.5f;
-                penEvent(down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP,colorPickerControl.min.x+6+(x-12)/120*(width-12),colorPickerControl.min.y+16+(y-20)/97*height);
+                int band=y<50?3:x<30?0:x>110?2:1;
+                penEvent(down?SDL_EVENT_PEN_DOWN:SDL_EVENT_PEN_UP,colorPickerControl.min.x+colorPickerControl.w()*(x<30?.02f:x>110?.98f:.5f),colorPickerControl.min.y+colorPickerControl.h()*(band+.5f)/4);
             };
             auto useMouse=[&] {
                 t.type=SDL_EVENT_PEN_PROXIMITY_OUT;t.pproximity.which=777;dispatch(t);
@@ -1130,12 +1137,11 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(frames==135) pickWave(72,117,true);
             if(frames==136) pickWave(72,117,false);
             if(frames==138) {
-                verify(drawBrush.wave.weights().triangle>.99f,"Cyan picker midpoint must select triangle timbre");
+                verify(drawBrush.wave.weights().triangle>.99f,"Triangle band must select pure triangle timbre");
                 verify(colorPickerControl.min.x>=canvas.max.x && waveformControl.max.x<=1024,
                        "Picker and waveform preview must fit the right dock at minimum width");
-                float side=colorPickerControl.w()-12,triangleHeight=colorPickerControl.h()-34;
-                verify(std::abs(triangleHeight-side*std::sqrt(3.0f)*.5f)<.001f && waveformControl.max.y<ImGui::FindWindowByName("Waveform")->Pos.y+ImGui::FindWindowByName("Waveform")->Size.y-20,
-                       "Waveform triangle must stay equilateral and leave room for the preview and phase control");
+                verify(colorPickerControl.h()>=112 && waveformControl.max.y<ImGui::FindWindowByName("Waveform")->Pos.y+ImGui::FindWindowByName("Waveform")->Size.y-20,
+                       "Waveform surface must leave room for the preview and phase control");
                 auto headerBottom=[&](const char* name) {
                     auto* window=ImGui::FindWindowByName(name);
                     return window->DockNode && window->DockNode->TabBar?window->DockNode->TabBar->BarRect.Max.y:window->Pos.y+window->TitleBarHeight;
@@ -1173,13 +1179,13 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                        "Overlaid red/cyan strokes must blend their stored timbre at constant amplitude");
                 smokeColored=image;
             }
-            if(frames==155) pickWave(12,117,true);
+            if(frames==155) {activeColorVision=ColorVision::Protanopia;pickWave(12,117,true);}
             if(frames==156) pickWave(12,117,false);
-            if(frames==158) {verify(drawBrush.wave.weights().sine>.99f,"Blue picker corner must select sine");useMouse();}
-            if(frames==160) pickWave(132,117,true);
+            if(frames==158) {verify(drawBrush.wave.weights().sine>.99f && drawBrush.wave.pan()<-.9f,"Sine band must select pure sine");useMouse();}
+            if(frames==160) {activeColorVision=ColorVision::Deuteranopia;pickWave(132,117,true);}
             if(frames==161) pickWave(132,117,false);
-            if(frames==162) {verify(drawBrush.wave.weights().square>.99f,"Green picker corner must select square");useMouse();}
-            if(frames==164) pickWave(72,117,true);
+            if(frames==162) {verify(drawBrush.wave.weights().square>.99f && drawBrush.wave.pan()>.9f,"Square band must select pure square");useMouse();}
+            if(frames==164) {activeColorVision=ColorVision::Tritanopia;pickWave(72,117,true);}
             if(frames==165) pickWave(72,117,false);
             if(frames==166) {
                 verify(smokeColored && image==*smokeColored && audio.playing==smokePlayback,"Picker editing must not paint or stop playback");
@@ -1187,7 +1193,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             }
             float defaultX=(resetViewControl.min.x+resetViewControl.max.x)/2;
             float defaultY=(resetViewControl.min.y+resetViewControl.max.y)/2;
-            if(frames==167) penEvent(SDL_EVENT_PEN_DOWN,viewX,viewY);
+            if(frames==167) {activeColorVision=ColorVision::Off;penEvent(SDL_EVENT_PEN_DOWN,viewX,viewY);}
             if(frames==168) penEvent(SDL_EVENT_PEN_UP,viewX,viewY);
             if(frames==169) penEvent(SDL_EVENT_PEN_DOWN,defaultX,defaultY);
             if(frames==170) penEvent(SDL_EVENT_PEN_UP,defaultX,defaultY);
@@ -1444,7 +1450,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 image=std::move(*imported.image);
                 if(importIsProject) {pointer.history=EditHistory{pointer.history.limit()};projectFile=filePath(importName);savedImage=image;status="Project opened.";}
                 else {pointer.history.commit(image);status="Imported audio. Draw or erase to edit.";}
-                audio.installImport(std::move(imported.audio));pointer.time.start=0;
+                audio.installImport(std::move(imported.audio),std::move(imported.rightAudio));pointer.time.start=0;
                 if(smoke && !importIsProject && smokeBeforeCancel) {SDL_Log("Smoke import completed before Cancel was handled");result=8;running=false;}
                 if(smoke && !importIsProject && smokeBeforeDrop && !smokeDropVerified) {
                     bool ok=image.lengthSamples==smokeBeforeDrop->lengthSamples &&
@@ -1751,6 +1757,11 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     ImGui::TextDisabled("Large projects may reach the 512 MB history cap first.");
                     if(ImGui::MenuItem("Reset Undo limit to default")) pointer.history.setLimit(EditHistory::defaultLimit);
                     ImGui::Separator();
+                    if(ImGui::BeginMenu("Color vision")) {
+                        for(int mode=0;mode<int(colorVisionNames.size());++mode)
+                            if(ImGui::MenuItem(colorVisionNames[size_t(mode)],nullptr,int(activeColorVision)==mode)) activeColorVision=ColorVision(mode);
+                        ImGui::EndMenu();
+                    }
                     if(ImGui::BeginMenu("Hotkeys")) {
                         for(int i=0;i<3;++i) {
                             auto label=bindingText(toolHotkeys[size_t(i)]);
@@ -1922,14 +1933,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::Dummy({0,6});
                 ImGui::BeginChild("##waveform-contents",{0,0});
                 ImGui::BeginDisabled(pointer.paintBusy() || editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
-                ImGui::BeginDisabled(image.selected().spectralMode);
-                if(drawWavePicker(drawBrush.wave,colorPickerControl,waveformControl)) pointer.finish(audio,image);
-                ImGui::EndDisabled();
-                if(image.selected().spectralMode) {
-                    auto* soundDraw=ImGui::GetWindowDrawList();
-                    soundDraw->AddRectFilled({waveformControl.min.x,colorPickerControl.min.y},{waveformControl.max.x,colorPickerControl.max.y},IM_COL32(14,19,27,165),3);
-                    soundDraw->AddRectFilled(waveformControl.min,waveformControl.max,IM_COL32(14,19,27,165),3);
-                }
+                if(drawWavePicker(drawBrush.wave,colorPickerControl,waveformControl,image.selected().spectralMode)) pointer.finish(audio,image);
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{ImGui::GetStyle().FramePadding.x,3});
                 if(ImGui::Checkbox(ImGui::GetContentRegionAvail().x>=180?"Randomize Phase":"Random Phase",&drawBrush.randomPhase)) pointer.finish(audio,image);
                 phaseControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
@@ -2184,7 +2188,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         Uint64 rasterStart=performance?SDL_GetTicksNS():0;
         auto& raster=showSpectrogram?spectrumRaster:canvasRaster;
         auto& worker=showSpectrogram?spectrumCanvasWorker:canvasWorker;
-        CanvasWorker::View rasterView{pointer.time.start,pointer.time.span(),view.bottom,view.top(),h,view.linear,showSpectrogram};
+        CanvasWorker::View rasterView{pointer.time.start,pointer.time.span(),view.bottom,view.top(),h,view.linear,showSpectrogram,activeColorVision};
         CanvasWorker::Cursor rasterCursor;
         rasterCursor.visible=showStamp && !showSpectrogram;
         if(rasterCursor.visible) {
@@ -2200,7 +2204,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         paintRasterWasActive=!showSpectrogram;rasterDocumentRevision=audio.documentRevision()+visibilityRevision;pointer.paintDamage.reset();
         auto frame=worker.snapshot();
         auto& uploaded=showSpectrogram?spectrumUpload:canvasUpload;
-        if(frame && frame->view.linear==rasterView.linear && frame->view.spectrum==rasterView.spectrum && (uploaded!=frame->serial || textureSpectrum!=showSpectrogram)) {
+        if(frame && frame->view.linear==rasterView.linear && frame->view.spectrum==rasterView.spectrum && frame->view.colorVision==rasterView.colorVision && (uploaded!=frame->serial || textureSpectrum!=showSpectrogram)) {
             raster.firstRow=frame->firstRow;raster.rowCount=frame->rowCount;
             if(smoke) raster.pixels=frame->pixels;
             SDL_Rect region{0,frame->firstRow,Spectrogram::columns,frame->rowCount};

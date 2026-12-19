@@ -23,7 +23,7 @@ public:
             float previous=image.at(col,row),value=compositeBrush(previous,opacity,brush.erase);
             if(brush.erase && value==previous) return;
             auto previousColor=image.colorAt(col,row);
-            auto color=image.blendColor(previousColor,previous,value,opacity,image.spectralMode?WaveMix{}:brush.wave,brush.erase,col,row);
+            auto color=image.blendColor(previousColor,previous,value,opacity,image.spectralMode?WaveMix{0,0,1,brush.wave.left,brush.wave.right}:brush.wave,brush.erase,col,row);
             if(value==previous && color==previousColor) return;
             size_t index=size_t(row-firstRow)*width+(col-first);
             cells[index]=value;colors[index]=color;versions[index]=generation;

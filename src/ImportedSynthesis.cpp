@@ -13,15 +13,18 @@ ImportedEdits inspectImportedEdits(const Spectrogram& image,ImportControl* contr
     }
     return result;
 }
-std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,ImportControl* control) {
+std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,ImportControl* control,int channel) {
     const int count=image.lengthSamples;
     std::vector<float> output(count,0.0f);
     if(filtered && std::none_of(image.energy.begin(),image.energy.end(),[](float value) {return value>0;})) return output;
     const auto sourceEnd=std::min<long long>(image.sourceEnd,static_cast<long long>(image.sourcePcm->size()));
     auto source=[&](int i) {
         long long sourceIndex=static_cast<long long>(image.sourceOffset)+i;
-        return i>=0 && i<count && sourceIndex>=0 && sourceIndex<sourceEnd?
-               (*image.sourcePcm)[size_t(sourceIndex)]:0.0f;
+        if(i<0 || i>=count || sourceIndex<0 || sourceIndex>=sourceEnd) return 0.0f;
+        auto index=size_t(sourceIndex);float left=(*image.sourcePcm)[index];
+        if(!image.sourceRightPcm) return left;
+        float right=(*image.sourceRightPcm)[index];
+        return channel<0?left:channel>0?right:(left+right)*.5f;
     };
     if(!filtered) {
         for(int i=0;i<count;++i) {

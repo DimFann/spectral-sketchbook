@@ -53,6 +53,9 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         auto key=trim(std::string_view(line).substr(0,split));
         auto value=trim(std::string_view(line).substr(split+1));
         if(key=="draw.radius") number(value,p.drawBrush.radius,.5f,512);
+        else if(key=="ui.color_vision") {int mode=0;integer(value,mode,0,3);p.colorVision=ColorVision(mode);}
+        else if(key=="draw.wave_left") number(value,p.drawBrush.wave.left,0,1);
+        else if(key=="draw.wave_right") number(value,p.drawBrush.wave.right,0,1);
         else if(key=="draw.softness") number(value,p.drawBrush.softness,0,2);
         else if(key=="draw.pressure_opacity") boolean(value,p.drawBrush.pressureOpacity);
         else if(key=="draw.random_phase") boolean(value,p.drawBrush.randomPhase);
@@ -113,6 +116,8 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
     out.imbue(std::locale::classic());out<<std::setprecision(std::numeric_limits<float>::max_digits10);
     out<<"# Spectral Sketchbook preferences. Canvas/audio data is not stored here.\nversion=1\n"
        <<"draw.radius="<<drawBrush.radius<<'\n'
+       <<"ui.color_vision="<<int(colorVision)<<'\n'
+       <<"draw.wave_left="<<drawBrush.wave.left<<'\n'<<"draw.wave_right="<<drawBrush.wave.right<<'\n'
        <<"draw.softness="<<drawBrush.softness<<'\n'
        <<"draw.pressure_opacity="<<drawBrush.pressureOpacity<<'\n'
        <<"draw.random_phase="<<drawBrush.randomPhase<<'\n'
