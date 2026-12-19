@@ -84,7 +84,7 @@ void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
         floats(out,image.energy,true);
         if(!image.timbre.empty()) {
             std::vector<float> colors;colors.reserve(image.timbre.size()*3);
-            for(auto c:image.timbre) {colors.push_back(c.r);colors.push_back(c.g);colors.push_back(c.b);}
+            for(int row=0;row<image.rowCount();++row) for(int x=0;x<image.width;++x) {auto c=image.colorAt(x,row);colors.push_back(c.r);colors.push_back(c.g);colors.push_back(c.b);}
             floats(out,colors,true);
         }
         if(!image.phaseSeeds.empty()) for(auto seed:image.phaseSeeds) u32(out,seed);
@@ -162,6 +162,10 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
         image.reference=std::move(reference);
         image.sourcePcm=std::make_shared<const std::vector<float>>(floats(in,sourceCount,false,control,.6f,.25f));
     }
+    image.energy.reshape(image.width,image.rowCount());
+    if(!image.timbre.empty()) image.timbre.reshape(image.width,image.rowCount());
+    if(!image.phaseSeeds.empty()) image.phaseSeeds.reshape(image.width,image.rowCount());
+    if(!image.phaseRows.empty()) image.phaseRows.reshape(image.width,image.rowCount());
     validateColor(image);
     for(uint32_t i=0;i<childCount;++i) image.layers.push_back(readImage(in,fileSize,control,false));
     return image;

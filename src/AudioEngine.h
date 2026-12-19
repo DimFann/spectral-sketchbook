@@ -53,7 +53,7 @@ private:
     float smoothedGain=1.0f;
     std::mutex mutex;
     std::condition_variable changed;
-    std::optional<Spectrogram> pending;
+    std::shared_ptr<const Spectrogram> pending;
     bool quit=false;
     unsigned renderEpoch=0;
     std::thread worker;

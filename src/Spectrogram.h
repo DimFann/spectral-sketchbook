@@ -6,6 +6,7 @@
 #include <atomic>
 #include <string>
 #include "WaveMix.h"
+#include "PagedGrid.h"
 
 namespace drawdaw {
 // Quarter-semitone grid anchored just below 1 Hz; endpoints are clamped.
@@ -70,9 +71,9 @@ struct Spectrogram {
     void setSpectralMode(bool enabled,ImportControl* control=nullptr);
     uint32_t phaseSeed=0; // Zero aligns rows; nonzero gives stable random phases.
     // Optional per-cell stroke seeds. Empty grids retain the legacy layer seed.
-    std::vector<uint32_t> phaseSeeds;
+    PagedGrid<uint32_t> phaseSeeds;
     // Preserve the hash's original pitch row across frequency-grid conversions.
-    std::vector<uint32_t> phaseRows;
+    PagedGrid<uint32_t> phaseRows;
     uint32_t seedAt(int x,int row) const {return phaseSeeds.empty() || x<0 || x>=width?phaseSeed:phaseSeeds[size_t(row)*width+x];}
     int phaseRowAt(int x,int row) const {return phaseRows.empty() || x<0 || x>=width?row:int(phaseRows[size_t(row)*width+x]);}
     double phaseAt(int x,int row) const {return rowPhase(phaseRowAt(x,row),seedAt(x,row));}
@@ -87,9 +88,9 @@ struct Spectrogram {
         uint32_t v=uint32_t(row)^seed;v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;v^=v>>16;
         return double(v)/4294967296.0;
     }
-    std::vector<float> energy = std::vector<float>(columns * rows, 0.0f);
+    PagedGrid<float> energy{columns,rows,0.0f};
     // Empty means the original pure-sine canvas. Otherwise stores RGB densities.
-    std::vector<WaveMix> timbre;
+    PagedGrid<WaveMix> timbre;
     // Immutable source and baseline are shared by history/worker snapshots.
     std::shared_ptr<const std::vector<float>> sourcePcm;
     std::shared_ptr<const SpectralReference> reference;
@@ -97,7 +98,7 @@ struct Spectrogram {
     float at(int x, int y) const { return x>=0 && x<width?energy[y * width + x]:0.0f; }
     float sample(float column,int row) const;
     float paintedAt(int x,int row) const {return std::max(0.0f,at(x,row)-(sourcePcm && reference?reference->at(x,row):0));}
-    WaveMix colorAt(int x,int row) const {return x>=0 && x<width?(timbre.empty()?WaveMix{0,0,paintedAt(x,row)}:timbre[size_t(row)*width+x]):WaveMix{0,0,0};}
+    WaveMix colorAt(int x,int row) const {return x>=0 && x<width?((timbre.empty() || !timbre.has(size_t(row)*width+x))?WaveMix{0,0,paintedAt(x,row)}:timbre[size_t(row)*width+x]):WaveMix{0,0,0};}
     WaveMix blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row) const;
     WaveMix sampleColor(float column,int row) const;
     void enableColor();
@@ -106,6 +107,8 @@ struct Spectrogram {
     void truncateBefore(int sample);
     void truncateAfter(int sample);
     bool operator==(const Spectrogram&) const;
+    bool sameSnapshot(const Spectrogram&) const;
+    size_t retainedBytesComparedTo(const Spectrogram&) const;
     static double frequency(double row);
     static double rowForFrequency(double hz);
     // Coordinates and radius are in screen pixels, giving a round brush at any size.

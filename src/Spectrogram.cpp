@@ -29,7 +29,7 @@ double Spectrogram::rowForFrequency(double hz) {
     return 4*(69+12*std::log2(hz/440)-lowMidi);
 }
 void Spectrogram::clear() {
-    std::fill(energy.begin(), energy.end(), 0.0f);
+    energy.reset(width,rowCount(),0.0f);
     timbre.clear();phaseSeeds.clear();phaseRows.clear();
     sourcePcm.reset();reference.reset();sourceOffset=0;sourceEnd=0;
 }
@@ -43,8 +43,7 @@ WaveMix Spectrogram::sampleColor(float column,int row) const {
 }
 void Spectrogram::enableColor() {
     if(!timbre.empty()) return;
-    timbre.resize(energy.size());
-    for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x) timbre[size_t(row)*width+x]={0,0,paintedAt(x,row)};
+    timbre.reset(width,rowCount(),{0,0,0});
 }
 WaveMix Spectrogram::blendColor(WaveMix existing,float previous,float next,float opacity,WaveMix paint,bool erase,int x,int row) const {
     float baseline=sourcePcm && reference?reference->at(x,row):0;
@@ -60,33 +59,33 @@ bool Spectrogram::operator==(const Spectrogram& other) const {
     if(reference!=other.reference && (!reference || !other.reference || reference->width!=other.reference->width ||
        reference->energy!=other.reference->energy || reference->colors!=other.reference->colors || reference->gray!=other.reference->gray)) return false;
     if(timbre.empty() && other.timbre.empty()) return true;
-    if(timbre.size()==other.timbre.size() && !timbre.empty() && std::memcmp(timbre.data(),other.timbre.data(),timbre.size()*sizeof(WaveMix))==0) return true;
+    if(timbre.shares(other.timbre)) return true;
     for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x) if(colorAt(x,row)!=other.colorAt(x,row)) return false;
     return true;
 }
+bool Spectrogram::sameSnapshot(const Spectrogram& other) const {
+    if(width!=other.width || lengthSamples!=other.lengthSamples || spectralMode!=other.spectralMode || layerName!=other.layerName ||
+       layerGain!=other.layerGain || muted!=other.muted || visible!=other.visible || phaseSeed!=other.phaseSeed ||
+       sourcePcm!=other.sourcePcm || reference!=other.reference || sourceOffset!=other.sourceOffset || sourceEnd!=other.sourceEnd ||
+       !energy.shares(other.energy) || !timbre.shares(other.timbre) || !phaseSeeds.shares(other.phaseSeeds) || !phaseRows.shares(other.phaseRows) || layers.size()!=other.layers.size()) return false;
+    for(size_t i=0;i<layers.size();++i) if(!layers[i].sameSnapshot(other.layers[i])) return false;
+    return true;
+}
+size_t Spectrogram::retainedBytesComparedTo(const Spectrogram& next) const {
+    size_t bytes=sizeof(Spectrogram)+energy.retainedBytesComparedTo(next.energy)+timbre.retainedBytesComparedTo(next.timbre)+
+        phaseSeeds.retainedBytesComparedTo(next.phaseSeeds)+phaseRows.retainedBytesComparedTo(next.phaseRows);
+    if(sourcePcm && sourcePcm!=next.sourcePcm) bytes+=sourcePcm->size()*sizeof(float);
+    if(reference && reference!=next.reference) bytes+=reference->energy.size()*sizeof(float)+reference->colors.size()*sizeof(WaveMix)+reference->gray.size()*sizeof(float);
+    for(size_t i=0;i<layers.size();++i) bytes+=layers[i].retainedBytesComparedTo(i<next.layers.size()?next.layers[i]:Spectrogram{});
+    return bytes;
+}
 void Spectrogram::resizeWidth(int count) {
     count=std::max(1,count);if(count==width && energy.size()==size_t(count)*rowCount()) return;
-    std::vector<float> next(size_t(count)*rowCount(),0.0f);
-    std::vector<uint32_t> nextPhases;
-    if(!phaseSeeds.empty()) {
-        nextPhases.assign(size_t(count)*rowCount(),phaseSeed);
-        for(int row=0;row<rowCount();++row) std::copy_n(phaseSeeds.begin()+size_t(row)*width,std::min(width,count),nextPhases.begin()+size_t(row)*count);
-    }
-    std::vector<uint32_t> nextPhaseRows;
-    if(!phaseRows.empty()) {
-        nextPhaseRows.resize(size_t(count)*rowCount());
-        for(int row=0;row<rowCount();++row) {
-            std::fill_n(nextPhaseRows.begin()+size_t(row)*count,count,uint32_t(row));
-            std::copy_n(phaseRows.begin()+size_t(row)*width,std::min(width,count),nextPhaseRows.begin()+size_t(row)*count);
-        }
-    }
-    std::vector<WaveMix> nextTimbre;
-    if(!timbre.empty()) {
-        nextTimbre.assign(size_t(count)*rowCount(),{0,0,0});
-        for(int row=0;row<rowCount();++row) std::copy_n(timbre.begin()+size_t(row)*width,std::min(width,count),nextTimbre.begin()+size_t(row)*count);
-    }
-    for(int row=0;row<std::min(rowCount(),int(energy.size()/width));++row) std::copy_n(energy.begin()+size_t(row)*width,std::min(width,count),next.begin()+size_t(row)*count);
-    width=count;energy=std::move(next);timbre=std::move(nextTimbre);phaseSeeds=std::move(nextPhases);phaseRows=std::move(nextPhaseRows);
+    energy.reshape(count,rowCount());
+    if(!timbre.empty()) timbre.reshape(count,rowCount());
+    if(!phaseSeeds.empty()) phaseSeeds.reshape(count,rowCount());
+    if(!phaseRows.empty()) phaseRows.reshape(count,rowCount());
+    width=count;
 }
 void Spectrogram::truncateAfter(int cut) {
     for(auto& l:layers) l.truncateAfter(cut);
@@ -172,20 +171,20 @@ bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft,
         resizeWidth(int(std::min(grown,static_cast<long long>(std::numeric_limits<int>::max()))));
     }
     raster.x1=std::min(raster.x1,width-1);
-    if(!spectralMode && !erase && (paint.r>0 || paint.g>0)) enableColor();
+    bool coloredPaint=!spectralMode && !erase && (paint.r>0 || paint.g>0);
     raster.visitIf([&](int col,int row) {return !erase || at(col,row)>0;},[&](int col,int row,float opacity) {
-        float& v = energy[size_t(row)*width+col];
-        float previous=v;auto previousColor=colorAt(col,row);
+        size_t index=size_t(row)*width+col;
+        float previous=at(col,row),v=previous;auto previousColor=colorAt(col,row);
         // Max compositing preserves pressure regardless of event rate or slow strokes.
         v=compositeBrush(v,opacity,erase);changed|=v!=previous;
-        if(!timbre.empty() && (erase?opacity>0:opacity>=minimumEnergy)) {
-            auto& density=timbre[size_t(row)*width+col];
-            auto next=blendColor(density,previous,v,opacity,paint,erase,col,row);
-            changed|=density!=next;density=next;
+        if(v!=previous) energy[index]=v;
+        if((!timbre.empty() || coloredPaint) && (erase?opacity>0:opacity>=minimumEnergy)) {
+            auto next=blendColor(previousColor,previous,v,opacity,paint,erase,col,row);
+            if(previousColor!=next) {changed=true;if(timbre.empty()) enableColor();timbre[index]=next;}
         }
         if(!erase && opacity>=minimumEnergy && paintedAt(col,row)>0 && (opacity>=previous || previousColor!=colorAt(col,row))) {
-            if(phaseSeeds.empty() && strokeSeed!=phaseSeed) phaseSeeds.assign(energy.size(),phaseSeed);
-            if(!phaseSeeds.empty()) {auto& seed=phaseSeeds[size_t(row)*width+col];changed|=seed!=strokeSeed;seed=strokeSeed;}
+            if(phaseSeeds.empty() && strokeSeed!=phaseSeed) phaseSeeds.reset(width,rowCount(),phaseSeed);
+            if(!phaseSeeds.empty() && seedAt(col,row)!=strokeSeed) {changed=true;phaseSeeds[index]=strokeSeed;}
             if(!phaseRows.empty()) {auto& origin=phaseRows[size_t(row)*width+col];changed|=origin!=uint32_t(row);origin=uint32_t(row);}
         }
         if(!erase && raster.pressure>0 && v>0) lengthSamples=std::max(lengthSamples,int(std::ceil(float(col)/columnsPerSecond*sampleRate))+1);
@@ -195,13 +194,14 @@ bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft,
 void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
     if(control) {control->checkpoint();control->phase=ImportPhase::Rendering;}
     if(spectralMode==enabled) return;
-    if(!reference && std::none_of(energy.begin(),energy.end(),[](float value) {return value>0;})) {
+    const auto& existingEnergy=energy;
+    if(!reference && std::none_of(existingEnergy.begin(),existingEnergy.end(),[](float value) {return value>0;})) {
         spectralMode=enabled;energy.assign(size_t(width)*rowCount(),0);timbre.clear();phaseSeeds.clear();phaseRows.clear();return;
     }
     const bool oldMode=spectralMode;
     const int oldRows=rowCount(),newRows=enabled?spectrumRows:rows;
     auto oldRow=[&](double hz) {return oldMode?std::clamp(hz/spectrumBinHz,0.0,double(oldRows-1)):rowForFrequency(std::max(hz,minFrequency));};
-    auto convert=[&](const std::vector<float>& source,int sourceWidth) {
+    auto convert=[&](const auto& source,int sourceWidth) {
         std::vector<float> target(size_t(newRows)*sourceWidth,0);
         for(int row=enabled?1:0;row<newRows;++row) {
             if(control) control->checkpoint();

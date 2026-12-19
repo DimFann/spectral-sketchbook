@@ -1,0 +1,94 @@
+#include "StrokeWorker.h"
+#include "CanvasWorker.h"
+#include "PreferencesWriter.h"
+#include "EditHistory.h"
+#include <chrono>
+#include <iostream>
+#include <cstdlib>
+using namespace drawdaw;
+void check(bool ok,const char* message) {if(!ok) {std::cerr<<message<<'\n';std::exit(1);}}
+template<class Predicate> void until(Predicate ready,const char* message) {
+    auto end=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+    while(!ready() && std::chrono::steady_clock::now()<end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(ready(),message);
+}
+int main() {
+    for(bool linear:{false,true}) {
+        CanvasWorker::Frame cached;cached.view={-.5f,4,50,650,300,linear,false};cached.rowCount=linear?300:602;
+        cached.cursor.visible=true;cached.cursor.x=90;cached.cursor.y=110;
+        auto verifyPoint=[&](CanvasWorker::View current,float time,float axis) {
+            auto placement=CanvasWorker::presentation(cached,current);check(placement.has_value(),"Overlapping cached views must remain drawable during navigation");
+            float sourceU=(.5f+(time-cached.view.start)/cached.view.span*(Spectrogram::columns-1))/Spectrogram::columns;
+            float sourceV=linear?(.5f+(cached.view.top-axis)/(cached.view.top-cached.view.bottom)*(cached.rowCount-1))/Spectrogram::rows:
+                (Spectrogram::rows-.5f-axis)/Spectrogram::rows;
+            float x=std::lerp(placement->left,placement->right,(sourceU-placement->u0)/(placement->u1-placement->u0));
+            float y=std::lerp(placement->top,placement->bottom,(sourceV-placement->v0)/(placement->v1-placement->v0));
+            check(std::abs(x-(time-current.start)/current.span)<.00001f && std::abs(y-(current.top-axis)/(current.top-current.bottom))<.00001f,
+                "Cached strokes must follow the current time/pitch transform before a new worker frame arrives");
+        };
+        auto pan=cached.view;pan.start+=.8f;pan.bottom+=40;pan.top+=40;verifyPoint(pan,1.2f,350);
+        constexpr float anchorX=.37f,anchorY=.63f;
+        float anchorTime=cached.view.start+anchorX*cached.view.span,anchorAxis=cached.view.top-anchorY*(cached.view.top-cached.view.bottom);
+        auto zoom=cached.view;zoom.span=1.3f;zoom.start=anchorTime-anchorX*zoom.span;zoom.top=anchorAxis+anchorY*211;zoom.bottom=zoom.top-211;zoom.height=600;
+        verifyPoint(zoom,anchorTime,anchorAxis);verifyPoint(cached.view,1.2f,350);
+        check(!CanvasWorker::canPresentPreview(cached,pan,cached.cursor) && !CanvasWorker::canPresentPreview(cached,zoom,cached.cursor),
+            "Cached cursor stamps must not be translated or stretched during pan/zoom");
+        check(CanvasWorker::canPresentPreview(cached,cached.view,cached.cursor),"A matching preview must remain visible");
+        auto moved=cached.cursor;moved.x+=1;check(!CanvasWorker::canPresentPreview(cached,cached.view,moved),"A stale cursor position must not leave a ghost stamp");
+        auto outside=cached.view;outside.start=100;check(!CanvasWorker::presentation(cached,outside),"Nonoverlapping views must not repeat old paint");
+        auto mode=cached.view;mode.linear=!mode.linear;check(!CanvasWorker::presentation(cached,mode),"Changing axis type must not stretch incompatible pixels");
+    }
+    PagedGrid<float> grid(10000,4097,0);auto original=grid;
+    grid[10000*2000+4]=.5f;
+    check(original[10000*2000+4]==0 && grid[10000*2000+4]==.5f,"Page writes must isolate snapshots");
+    check(grid.retainedBytesComparedTo(original)<100000,"A single-cell edit must not copy a large grid");
+    grid.reshape(20000,4097);check(grid[20000*2000+4]==.5f,"Growing time must preserve row coordinates");
+    grid.reshape(3,4097);grid.reshape(20000,4097);check(grid[20000*2000+4]==0,"Growing after a trim must not resurrect cells");
+    for(bool spectrum:{false,true}) {
+        Spectrogram base;base.setSpectralMode(spectrum);base.lengthSamples=24000;
+        StrokeWorker worker;Brush brush;brush.radius=5;brush.softness=.65f;brush.wave={0,1,0};
+        float top=float(base.rowCount()-1),height=float(base.rowCount());
+        float y=height*(1-float(base.rowForHz(440))/top);
+        StrokeWorker::Point first{40,y,400,height,.4f,0,top,0,2,brush,12345};
+        auto last=first;last.x=60;last.pressure=.8f;
+        worker.begin(base);worker.point(first);worker.point(last);worker.end();
+        // A second press can arrive before the first result reaches the UI.
+        worker.begin(base);auto second=first;second.x=100;second.seed=67890;worker.point(second);worker.end();
+        int completions=0;Spectrogram result;EditHistory history;
+        until([&] {
+            for(auto& next:worker.poll()) if(next.complete) {check(next.before.has_value(),"Each stroke must publish its Undo source");history.begin(*next.before);result=*next.image;history.commit(result,next.changed);++completions;}
+            return completions==2;
+        },"Queued strokes did not complete");
+        auto expected=base;
+        expected.stamp(first.x,first.y,400,height,5,.65f,.4f,false,0,top,0,2,brush.wave,12345);
+        int steps=std::max(1,int(std::ceil(20.0f/std::max(1.0f,brush.radius*.2f))));
+        for(int i=1;i<=steps;++i) {float t=float(i)/steps;expected.stamp(std::lerp(40.0f,60.0f,t),y,400,height,5,.65f,std::lerp(.4f,.8f,t),false,0,top,0,2,brush.wave,12345);}
+        expected.stamp(second.x,y,400,height,5,.65f,.4f,false,0,top,0,2,brush.wave,67890);
+        check(result==expected && !worker.busy(),"Queued strokes must preserve interpolation, pressure, phase and order");
+        auto undone=result;
+        check(history.undo(undone) && undone.seedAt(int(100.0f/400*2*Spectrogram::columnsPerSecond),int(std::round(base.rowForHz(440))))==0,"Rapid strokes must keep separate Undo boundaries");
+        check(history.undo(undone) && undone==base,"Undoing both queued strokes must restore the original document");
+        CanvasWorker canvas;CanvasWorker::View view{0,2,spectrum?0.0f:233.0f,spectrum?float(999.0/23999*(Spectrogram::rows-1)):466.0f,300,spectrum,false};CanvasWorker::Cursor cursor;
+        canvas.request(result,view,cursor,1);
+        until([&] {auto frame=canvas.snapshot();return frame && frame->revision==1;},"Canvas worker did not publish");
+        auto firstFrame=canvas.snapshot();canvas.request(result,view,cursor,1);
+        check(canvas.snapshot()==firstFrame,"Unchanged canvas requests must reuse the published pixels");
+        auto changed=result;changed.stamp(50,y,400,height,5,0,1,true,0,top,0,2);
+        canvas.request(changed,view,cursor,2);canvas.request(result,view,cursor,3);
+        until([&] {auto frame=canvas.snapshot();return frame && frame->revision==3;},"Latest coalesced canvas state did not publish");
+        check(canvas.snapshot()->pixels==firstFrame->pixels,"Coalescing must not retain stale erased pixels");
+        cursor.visible=true;cursor.x=200;cursor.y=150;cursor.w=400;cursor.h=300;cursor.brush=brush;
+        cursor.bottom=spectrum?float(base.rowForHz(1)):233;
+        cursor.top=spectrum?float(base.rowForHz(1000)):466;
+        canvas.request(result,view,cursor,4);
+        until([&] {auto frame=canvas.snapshot();return frame && frame->revision==4;},"Canvas preview did not publish");
+        auto preview=canvas.snapshot();
+        check(!preview->basePixels.empty() && preview->basePixels!=preview->pixels,"Preview frames must retain a clean base image for navigation");
+        check(preview->cursor==cursor,"Published previews must retain their exact cursor transform");
+    }
+    auto path=std::filesystem::temp_directory_path()/("sketchbook-preference-worker-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ini");
+    Preferences latest;latest.drawBrush.radius=63;
+    {PreferencesWriter writer(path);writer.submit(Preferences{});writer.submit(latest);}
+    check(Preferences::load(path)==latest,"Preference shutdown must finish the latest queued save");std::filesystem::remove(path);
+    std::cout<<"Responsiveness checks passed: isolated pages, sparse growth, ordered strokes, canvas coalescing and background preference persistence.\n";
+}

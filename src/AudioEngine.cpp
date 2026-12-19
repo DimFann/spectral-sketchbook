@@ -20,18 +20,18 @@ AudioEngine::AudioEngine() {
         SynthesisCache cache;
         for(;;) {
             std::unique_lock lock(mutex);
-            changed.wait(lock,[this]{return quit || pending.has_value();});
+            changed.wait(lock,[this]{return quit || bool(pending);});
             if(quit) return;
-            auto image=std::move(*pending); pending.reset();
+            auto image=std::move(pending);
             unsigned epoch=renderEpoch;
             lock.unlock();
-            auto result=std::make_shared<const RenderedAudio>(cache.render(image));
+            auto result=std::make_shared<const RenderedAudio>(cache.render(*image));
             lock.lock();
             // Publish intermediate results too: sustained drawing must not starve
             // playback just because another newer snapshot is waiting.
             if(epoch==renderEpoch) {
                 pcm.store(std::move(result));++renderCount;
-                rendering=pending.has_value();
+                rendering=bool(pending);
             }
         }
     });
@@ -42,7 +42,8 @@ AudioEngine::~AudioEngine() {
     if(stream) SDL_DestroyAudioStream(stream);
 }
 void AudioEngine::requestRender(const Spectrogram& image,bool paintUpdate) {
-    { std::lock_guard lock(mutex); pending=image; ++requestCount;if(!paintUpdate) ++documentCount;rendering=true; }
+    auto snapshot=deferredShared<const Spectrogram>(image);
+    { std::lock_guard lock(mutex);pending.swap(snapshot);++requestCount;if(!paintUpdate) ++documentCount;rendering=true; }
     changed.notify_one();
 }
 void AudioEngine::installImport(std::vector<float> audio) {

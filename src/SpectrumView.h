@@ -11,7 +11,7 @@ class SpectrumView {
     std::mutex mutex;
     std::condition_variable changed;
     std::shared_ptr<const std::vector<float>> pending,last;
-    std::optional<Spectrogram> pendingVisible;
+    std::shared_ptr<const Spectrogram> pendingVisible;
     std::shared_ptr<const Spectrogram> result;
     ImportControl control;
     bool quit=false,active=false;
@@ -25,14 +25,15 @@ public:
         MagnitudeCache cache;
         SynthesisCache visibleMix;
         for(;;) {
-            std::unique_lock lock(mutex);changed.wait(lock,[&]{return quit || bool(pending) || pendingVisible.has_value();});
+            std::unique_lock lock(mutex);changed.wait(lock,[&]{return quit || bool(pending) || bool(pendingVisible);});
             if(quit) return;
             auto pcm=std::move(pending);auto document=std::move(pendingVisible);pendingVisible.reset();active=true;lock.unlock();
             std::shared_ptr<const Spectrogram> next;
             try {
                 if(document) {
-                    for(int i=0;i<document->layerCount();++i) document->layer(i).muted|=!document->layer(i).visible;
-                    pcm=std::make_shared<const std::vector<float>>(visibleMix.render(*document));
+                    auto visible=*document;
+                    for(int i=0;i<visible.layerCount();++i) visible.layer(i).muted|=!visible.layer(i).visible;
+                    pcm=std::make_shared<const std::vector<float>>(visibleMix.render(visible));
                 }
                 next=cache.analyze(pcm,&control);
             }
@@ -48,11 +49,11 @@ public:
     // Hidden layers are removed only from this display mix. The playback/export
     // PCM stays untouched. Coalesce on rendered PCM and nonpaint revisions.
     void requestVisible(const Spectrogram& image,std::shared_ptr<const std::vector<float>> rendered,unsigned documentRevision) {
-        std::lock_guard lock(mutex);
-        if(lastWasVisible && rendered==last && documentRevision==lastVisibleRevision) return;
-        lastWasVisible=true;last=std::move(rendered);lastVisibleRevision=documentRevision;
-        pendingVisible=image;pending.reset();changed.notify_one();
+        {std::lock_guard lock(mutex);if(lastWasVisible && rendered==last && documentRevision==lastVisibleRevision) return;}
+        auto snapshot=deferredShared<const Spectrogram>(image);
+        {std::lock_guard lock(mutex);lastWasVisible=true;last=std::move(rendered);lastVisibleRevision=documentRevision;
+            pendingVisible.swap(snapshot);pending.reset();}changed.notify_one();
     }
-    Snapshot snapshot() {std::lock_guard lock(mutex);return {result,revision,active || bool(pending) || pendingVisible.has_value()};}
+    Snapshot snapshot() {std::lock_guard lock(mutex);return {result,revision,active || bool(pending) || bool(pendingVisible)};}
 };
 }

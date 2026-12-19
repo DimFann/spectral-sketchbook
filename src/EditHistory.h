@@ -14,33 +14,26 @@ public:
     int limit() const {return stepLimit;}
     void setLimit(int steps) {
         stepLimit=std::clamp(steps,minimumLimit,maximumLimit);
-        while(past.size()>size_t(stepLimit)) past.pop_front();
-        while(future.size()>size_t(stepLimit)) future.pop_front();
+        while(past.size()>size_t(stepLimit)) dropOldest(past);
+        while(future.size()>size_t(stepLimit)) dropOldest(future);
     }
     bool hasTransaction() const {return before.has_value();}
     void begin(const Spectrogram& image) {
         if(!before) before=image;
     }
-    bool commit(const Spectrogram& image) {
+    bool commit(const Spectrogram& image,std::optional<bool> knownChanged=std::nullopt) {
         if(!before) return false;
-        bool changed=*before!=image;
+        bool changed=knownChanged.value_or(false);
+        if(!knownChanged) changed=*before!=image;
         if(changed) {
-            if(past.size()==size_t(stepLimit)) past.pop_front();
-            past.push_back(std::move(*before));
-            future.clear();
-            auto bytes=[&] {
-                size_t count=0;std::unordered_set<const void*> shared;
-                for(const auto& s:past) {
-                    for(int i=0;i<s.layerCount();++i) {
-                        const auto& l=s.layer(i);
-                        count+=l.energy.size()*sizeof(float)+l.timbre.size()*sizeof(WaveMix)+(l.phaseSeeds.size()+l.phaseRows.size())*sizeof(uint32_t);
-                        if(l.sourcePcm && shared.insert(l.sourcePcm.get()).second) count+=l.sourcePcm->size()*sizeof(float);
-                        if(l.reference && shared.insert(l.reference.get()).second) count+=l.reference->energy.size()*sizeof(float)+l.reference->colors.size()*sizeof(WaveMix)+l.reference->gray.size()*sizeof(float);
-                    }
-                }
-                return count;
-            };
-            while(past.size()>1 && bytes()>512*1024*1024) past.pop_front();
+            if(past.size()==size_t(stepLimit)) dropOldest(past);
+            size_t bytes=before->retainedBytesComparedTo(image);retainedBytes+=bytes;
+            past.push_back({std::move(*before),bytes});
+            if(!future.empty()) {
+                for(const auto& entry:future) retainedBytes-=entry.bytes;
+                DeferredCleanup::instance().enqueue([retired=std::move(future)]() mutable {retired.clear();});future.clear();
+            }
+            while(past.size()>1 && retainedBytes>512*1024*1024) dropOldest(past);
         }
         before.reset();
         return changed;
@@ -48,17 +41,24 @@ public:
     bool undo(Spectrogram& image) {return restore(image,past,future);}
     bool redo(Spectrogram& image) {return restore(image,future,past);}
 private:
-    using Snapshots=std::deque<Spectrogram>;
+    struct Entry {Spectrogram image;size_t bytes=0;};
+    using Snapshots=std::deque<Entry>;
     Snapshots past,future;
     std::optional<Spectrogram> before;
     int stepLimit=defaultLimit;
+    size_t retainedBytes=0;
+    void dropOldest(Snapshots& snapshots) {
+        retainedBytes-=snapshots.front().bytes;
+        DeferredCleanup::instance().enqueue([retired=std::move(snapshots.front())]() mutable {});
+        snapshots.pop_front();
+    }
     bool restore(Spectrogram& image,Snapshots& from,Snapshots& to) {
         // Callers finish any active transaction before moving through history.
         if(before || from.empty()) return false;
         // Stored phases and retained audio are document data. The brush's
         // randomization checkbox is outside these snapshots.
-        to.push_back(std::move(image));
-        image=std::move(from.back());from.pop_back();
+        to.push_back({std::move(image),from.back().bytes});
+        image=std::move(from.back().image);from.pop_back();
         return true;
     }
 };
