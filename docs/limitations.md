@@ -18,4 +18,5 @@ Spectrum drawing is a magnitude approximation with an 8192-sample window and 256
 
 Panels can float and dock within the application window. Separate operating-system windows for panels are not enabled. Undo capacity is configurable but the memory budget may reduce retained history for large multilayer projects.
 
-Color-vision modes provide adapted palettes and waveform lightness tiers, with labels and numeric pan cues in the picker. They cannot guarantee that every waveform/pan combination is distinguishable by color alone, particularly in low-opacity or overlapping paint. The canvas currently has no waveform/pan texture overlay.
+
+The barrel exposes every two-waveform blend, but direct selection of arbitrary three/four-waveform mixtures is not provided. Overlapping paint can still create those mixtures. Color-vision modes shift a common palette rather than guarantee unique perception of every blend. Pan chevrons retain a fixed screen size and march slowly; very thin/faint strokes can clip or dim portions of the icon. Overlay directions are quantized to 17 steps; the fixed readout provides exact selected pan. Animation is independent of playback.

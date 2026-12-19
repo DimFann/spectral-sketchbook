@@ -14,8 +14,9 @@ int main() {
     check(Preferences::load(path)==Preferences{},"Missing preferences must use defaults");
     Preferences prefs;prefs.suppressConversionWarning=true;prefs.showSpectrogram=true;prefs.drawBrush.randomPhase=true;
     check(prefs.toolHotkeys==defaultToolHotkeys && prefs.showToolsPanel && !prefs.selectTool,"Tools must start visible with default bindings and brush selected");
-    prefs.toolHotkeys={ToolHotkey{'q',2},{'d',0},{'r',4}};
+    prefs.toolHotkeys={ToolHotkey{'q',2},{'d',0},{'r',4},{'i',0}};
     prefs.selectTool=true;prefs.showToolsPanel=false;
+    prefs.pickerSnapNearest=false;prefs.pickerFreeSpin=true;prefs.pickerRotation=5.375f;
     prefs.toolsEdge=3;prefs.toolsX=240;prefs.toolsY=180;
     check(prefs.pitchZoom==3 && prefs.timeZoom==.87f,"New sessions must use 3x canvas zoom and 0.87x horizontal scale");
     prefs.drawBrush.radius=31.75f;prefs.drawBrush.softness=.1357f;prefs.drawBrush.pressureOpacity=false;
@@ -23,7 +24,7 @@ int main() {
     prefs.eraseTool=true;prefs.volume=.12345678f;prefs.loop=true;prefs.pitchBottom=73.2f;
     prefs.timeZoom=2.75f;prefs.timeStart=-1.2f;prefs.pitchZoom=3.25f;prefs.pitchBottom=280;
     prefs.tempo=123.5f;prefs.meter=6;prefs.undoSteps=256;prefs.showBrushPanel=false;prefs.showLayersPanel=false;prefs.showWaveformPanel=false;
-    prefs.drawBrush.wave={.25f,.25f,.5f,.25f,.75f};prefs.colorVision=ColorVision::Tritanopia;
+    prefs.drawBrush.wave={.2f,.2f,.4f,.25f,.75f,.2f};prefs.colorVision=ColorVision::Tritanopia;
     prefs.spectrumMode=true;prefs.pitchZoom=32;prefs.pitchBottom=8;
     prefs.windowWidth=1600;prefs.windowHeight=1000;prefs.windowX=-1500;prefs.windowY=100;
     prefs.windowPosition=true;prefs.maximized=true;

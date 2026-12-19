@@ -2,6 +2,7 @@
 #include "EditHistory.h"
 #include "PitchViewport.h"
 #include "BrushGesture.h"
+#include "CanvasSampler.h"
 #include "BrushShape.h"
 #include "BrushPreview.h"
 #include "AudioContent.h"
@@ -79,6 +80,32 @@ int main() {
     image.clear();image.stamp(-100,-100,383,288,10,1,1,false);check(rms(image.energy)==0,"Off-canvas strokes must be safe");
     std::fill(image.energy.begin(),image.energy.end(),1.0f);auto dense=synthesize(image);
     for(float v:dense) check(std::abs(v)<=1,"Dense painting must not overflow output");
+    check(brushDrag(true,true,false)==BrushDrag::Size && brushDrag(true,false,false)==BrushDrag::Hardness &&
+          brushDrag(false,true,false)==BrushDrag::None && brushDrag(true,true,true)==BrushDrag::None,
+          "Ctrl+Alt size must precede Ctrl hardness; Alt is reserved for sampling and Space for navigation");
+    {
+        Spectrogram source;source.enableColor();
+        constexpr int row=300,column=100;
+        float seconds=column/Spectrogram::columnsPerSecond;
+        double hz=source.rowFrequency(row);
+        check(!sampleCanvasSound(source,seconds,hz),"Empty canvas must not replace the brush color");
+        auto set=[&](Spectrogram& layer,WaveMix wave,float energy) {
+            layer.enableColor();layer.energy[size_t(row)*layer.width+column]=energy;
+            layer.timbre[size_t(row)*layer.width+column]=wave.scaled(energy);
+        };
+        set(source,WaveMix{0,0,1,1,0,0},.25f);
+        auto sampled=sampleCanvasSound(source,seconds,hz);
+        check(sampled && sampled->weights().sine>.999f && sampled->pan()==-1 && sampled->total()==1,
+              "Sampling must preserve pan and waveform independently of pressure");
+        source.layers.emplace_back();set(source.layers.back(),WaveMix{0,1,0,0,1,0},.75f);
+        sampled=sampleCanvasSound(source,seconds,hz);
+        check(sampled && std::abs(sampled->weights().square-.75f)<.001f && std::abs(sampled->pan()-.5f)<.001f,
+              "Visible overlapping layers must produce density-weighted waveform and pan");
+        source.layers.back().visible=false;
+        sampled=sampleCanvasSound(source,seconds,hz);
+        check(sampled && sampled->pan()==-1,"Hidden layers must not affect sampling");
+        check(!sampleCanvasSound(source,-1,hz) && !sampleCanvasSound(source,50000,hz),"Sampling outside stored time must be empty");
+    }
     Brush brush;BrushGesture gesture;
     gesture.begin(BrushDrag::Size,100,100,brush);gesture.update(106,108,brush);
     check(brush.radius==5,"Ten pixels of drag must produce ten pixels of diameter");

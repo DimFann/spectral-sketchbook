@@ -10,7 +10,7 @@ class CanvasWorker {
 public:
     struct View {float start,span,bottom,top,height;bool linear,spectrum;ColorVision colorVision=ColorVision::Off;bool operator==(const View&) const=default;};
     struct Cursor {bool visible=false;float x=0,y=0,w=0,h=0,pressure=1,bottom=0,top=0;Brush brush;bool operator==(const Cursor&) const=default;};
-    struct Frame {std::vector<uint32_t> pixels,basePixels;int firstRow=0,rowCount=0;View view{};Cursor cursor{};unsigned serial=0,revision=0;double milliseconds=0;};
+    struct Frame {std::vector<uint32_t> pixels,basePixels;PanOverlay::Field panField,basePanField;int firstRow=0,rowCount=0;View view{};Cursor cursor{};unsigned serial=0,revision=0;double milliseconds=0;};
     struct Presentation {float left,right,top,bottom,u0,u1,v0,v1;};
     static std::optional<Presentation> presentation(const Frame& frame,const View& view) {
         const auto& old=frame.view;
@@ -56,10 +56,14 @@ public:
                     auto rgb=soundColor(density,v.colorVision);float original=std::min(energy,baseline),painted=energy-original;
                     return uint32_t(255u<<24)|uint32_t(14*(1-energy)+180*original+255*painted*rgb.r)|
                         (uint32_t(21*(1-energy)+180*original+255*painted*rgb.g)<<8)|(uint32_t(33*(1-energy)+180*original+255*painted*rgb.b)<<16);
-                },v.linear,v.height,job.damage?&*job.damage:nullptr,true);
+                },v.linear,v.height,job.damage?&*job.damage:nullptr,true,!v.linear && !v.spectrum);
             lastPalette=v.colorVision;
             auto frame=deferredShared<Frame>();frame->pixels=raster.pixels;
             if(c.visible) frame->basePixels=raster.basePixels();
+            if(!v.linear && !v.spectrum) {
+                frame->panField=raster.panField;
+                if(c.visible) frame->basePanField=raster.basePanField();
+            }
             frame->cursor=c;frame->firstRow=raster.firstRow;frame->rowCount=raster.rowCount;frame->view=v;frame->serial=++serial;frame->revision=job.revision;
             frame->milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();ready.store(std::move(frame));
         }

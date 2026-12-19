@@ -4,6 +4,9 @@
 #include <cmath>
 namespace drawdaw {
 enum class BrushDrag {None,Size,Hardness};
+inline BrushDrag brushDrag(bool ctrl,bool alt,bool space) {
+    return !space && ctrl?(alt?BrushDrag::Size:BrushDrag::Hardness):BrushDrag::None;
+}
 struct BrushGesture {
     BrushDrag mode=BrushDrag::None;
     float originX=0,originY=0,x=0,y=0;

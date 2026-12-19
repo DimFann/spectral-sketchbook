@@ -154,7 +154,7 @@ void Spectrogram::truncateBefore(int cut) {
         // signed amplitude delta; keep interpolated color inside the remainder.
         for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x) {
             auto& density=next.timbre[size_t(row)*next.width+x];
-            float amplitude=next.paintedAt(x,row),peak=std::max({density.r,density.g,density.b});
+            float amplitude=next.paintedAt(x,row),peak=std::max({density.r,density.g,density.b,density.triangleDensity});
             if(amplitude<=0) density={0,0,0};
             else if(peak>amplitude) density=density.scaled(amplitude/peak);
         }
@@ -173,7 +173,7 @@ bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft,
         resizeWidth(int(std::min(grown,static_cast<long long>(std::numeric_limits<int>::max()))));
     }
     raster.x1=std::min(raster.x1,width-1);
-    bool coloredPaint=!erase && (paint.r>0 || paint.g>0 || paint.left>0 || paint.right>0);
+    bool coloredPaint=!erase && (paint.r>0 || paint.g>0 || paint.left>0 || paint.right>0 || paint.triangleDensity>=0);
     raster.visitIf([&](int col,int row) {return !erase || at(col,row)>0;},[&](int col,int row,float opacity) {
         size_t index=size_t(row)*width+col;
         float previous=at(col,row),v=previous;auto previousColor=colorAt(col,row);
@@ -238,8 +238,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
             float base=retained?reference->at(x,row):0;
             float ratio=base>0?std::min(at(x,row),base)/base:0;
             auto added=colorAt(x,row),original=retained?reference->colorAt(x,row).scaled(ratio):WaveMix{0,0,0};
-            if(added.left+added.right+original.left+original.right>0) {added=added.withStereo();original=original.withStereo();}
-            canvasColors[size_t(row)*width+x]={added.r+original.r,added.g+original.g,added.b+original.b,added.left+original.left,added.right+original.right};
+            canvasColors[size_t(row)*width+x]=WaveMix::add(added,original);
             canvasGray[size_t(row)*width+x]=retained?reference->grayAt(x,row)*ratio:0;
         }
     }
@@ -247,13 +246,15 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
     auto baseline=std::make_shared<SpectralReference>();baseline->width=width;baseline->energy=converted;
     if(colored) {
         baseline->colors.resize(converted.size());baseline->gray=convert(canvasGray,width);
-        for(int channel=0;channel<3;++channel) {
+        bool explicitColors=std::any_of(canvasColors.begin(),canvasColors.end(),[](WaveMix c) {return c.triangleDensity>=0;});
+        if(explicitColors) {for(auto& c:canvasColors) c=c.explicitDensities();for(auto& c:baseline->colors) c.triangleDensity=0;}
+        for(int channel=0;channel<(explicitColors?4:3);++channel) {
             if(control) control->checkpoint();
             std::vector<float> component(canvasColors.size());
-            for(size_t i=0;i<component.size();++i) component[i]=channel==0?canvasColors[i].r:channel==1?canvasColors[i].g:canvasColors[i].b;
+            for(size_t i=0;i<component.size();++i) component[i]=channel==0?canvasColors[i].r:channel==1?canvasColors[i].g:channel==2?canvasColors[i].b:canvasColors[i].triangleDensity;
             auto values=convert(component,width);
             for(size_t i=0;i<values.size();++i) {
-                if(channel==0) baseline->colors[i].r=values[i];else if(channel==1) baseline->colors[i].g=values[i];else baseline->colors[i].b=values[i];
+                if(channel==0) baseline->colors[i].r=values[i];else if(channel==1) baseline->colors[i].g=values[i];else if(channel==2) baseline->colors[i].b=values[i];else baseline->colors[i].triangleDensity=values[i];
             }
         }
     }
@@ -266,7 +267,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
             for(int x=0;x<width;++x) {
                 int best=first;for(int r=first+1;r<=last;++r) if(at(x,r)>at(x,best)) best=r;
                 auto original=canvasColors[size_t(best)*width+x];auto& target=baseline->colors[size_t(row)*width+x];
-                float total=target.r+target.g+target.b,pan=original.pan();
+                float total=target.total(),pan=original.pan();
                 if(original.left+original.right>0) {target.left=total*(1-pan)*.5f;target.right=total*(1+pan)*.5f;}
             }
         }
@@ -348,7 +349,7 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
         bool colored=false,panned=false;
         if(!image.timbre.empty()) for(int x=firstColumn;x<=lastColumn;++x) {
             auto mix=image.colorAt(x,row);
-            colored|=mix.r>0 || mix.g>0;panned|=mix.left!=mix.right;
+            colored|=mix.r>0 || mix.g>0 || mix.triangleDensity>0;panned|=mix.left!=mix.right;
         }
         const auto* bank=colored?&WaveOscillator::instance():nullptr;
         int level=WaveOscillator::levelFor(Spectrogram::frequency(row));

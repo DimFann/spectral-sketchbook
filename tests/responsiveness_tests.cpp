@@ -1,5 +1,6 @@
 #include "StrokeWorker.h"
 #include "CanvasWorker.h"
+#include "BrushCursor.h"
 #include "PreferencesWriter.h"
 #include "EditHistory.h"
 #include <chrono>
@@ -13,6 +14,27 @@ template<class Predicate> void until(Predicate ready,const char* message) {
     check(ready(),message);
 }
 int main() {
+    // A late/mismatched worker frame must never hide the current live footprint.
+    CanvasWorker::Frame late;late.view={0,2,0,float(Spectrogram::rows-1),400,false,false};
+    late.cursor.visible=true;late.cursor.x=20;late.cursor.y=30;late.cursor.brush.radius=14;
+    for(float radius:{.5f,14.0f,512.0f}) for(float softness:{0.0f,.02f,.65f,1.0f,2.0f}) for(int frame=1;frame<=20;++frame) {
+        auto current=late.cursor;current.x+=frame*5;current.y+=frame*3;
+        check(!CanvasWorker::canPresentPreview(late,late.view,current),"Regression setup must reproduce an unmatched cursor frame");
+        int quads=0;float peak=0,extent=0,pressure=frame%2?.3f:1.0f;
+        BrushCursor::visit(current.x,current.y,radius,softness,pressure,[&](const auto& vertices) {
+            ++quads;for(auto v:vertices) {
+                float distance=std::hypot(v.x-current.x,v.y-current.y);
+                check(std::isfinite(v.x) && std::isfinite(v.y) && v.opacity>=0 && v.opacity<=pressure+.00001f,"Cursor geometry and pressure must remain bounded");
+                extent=std::max(extent,distance);peak=std::max(peak,v.opacity);
+                // Subpixel, very hard brushes amplify float coordinate rounding.
+                float tolerance=.0002f+.00003f/(radius*std::max(.02f,softness));
+                if(softness>=.001f) check(std::abs(v.opacity-brushFalloff(distance/radius,softness)*pressure)<tolerance,"Live footprint must preserve brush hardness and pressure falloff");
+            }
+        });
+        check(quads>0 && quads<=(BrushCursor::featherSteps+1)*BrushCursor::segments && std::abs(peak-pressure)<.00001f,
+            "The live tip must appear every moving frame with bounded work, even for the largest brush");
+        check(extent<=radius+.501f,"The footprint must follow the current cursor at its screen-space size");
+    }
     for(bool linear:{false,true}) {
         CanvasWorker::Frame cached;cached.view={-.5f,4,50,650,300,linear,false};cached.rowCount=linear?300:602;
         cached.cursor.visible=true;cached.cursor.x=90;cached.cursor.y=110;

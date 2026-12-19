@@ -53,6 +53,10 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         auto key=trim(std::string_view(line).substr(0,split));
         auto value=trim(std::string_view(line).substr(split+1));
         if(key=="draw.radius") number(value,p.drawBrush.radius,.5f,512);
+        else if(key=="picker.snap_nearest") boolean(value,p.pickerSnapNearest);
+        else if(key=="picker.free_spin") boolean(value,p.pickerFreeSpin);
+        else if(key=="picker.rotation") number(value,p.pickerRotation,0,8);
+        else if(key=="draw.wave_triangle") number(value,p.drawBrush.wave.triangleDensity,-1,1);
         else if(key=="ui.color_vision") {int mode=0;integer(value,mode,0,3);p.colorVision=ColorVision(mode);}
         else if(key=="draw.wave_left") number(value,p.drawBrush.wave.left,0,1);
         else if(key=="draw.wave_right") number(value,p.drawBrush.wave.right,0,1);
@@ -79,10 +83,10 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="ui.tools_x") number(value,p.toolsX,0,16384);
         else if(key=="ui.tools_y") number(value,p.toolsY,0,16384);
         else if(key.starts_with("hotkey.")) {
-            constexpr std::array names={"select","brush","erase"};
+            constexpr std::array names={"select","brush","erase","sample"};
             for(size_t i=0;i<names.size();++i) {
                 if(key==std::string("hotkey.")+names[i]+".key") {
-                    uint32_t parsed=0;if(parse(value,parsed) && parsed>0 && parsed<=0x7fffffffu) p.toolHotkeys[i].key=parsed;
+                    uint32_t parsed=0;if(parse(value,parsed) && parsed<=0x7fffffffu) p.toolHotkeys[i].key=parsed;
                 }
                 if(key==std::string("hotkey.")+names[i]+".modifiers") integer(value,p.toolHotkeys[i].modifiers,0,7);
             }
@@ -102,7 +106,8 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="window.position") boolean(value,p.windowPosition);
         else if(key=="window.maximized") boolean(value,p.maximized);
     }
-    float waveTotal=p.drawBrush.wave.r+p.drawBrush.wave.g+p.drawBrush.wave.b;
+    if(p.drawBrush.wave.triangleDensity<0) p.drawBrush.wave.triangleDensity=-1;
+    float waveTotal=p.drawBrush.wave.total();
     if(waveTotal<=0 || std::abs(waveTotal-1)>.000001f) p.drawBrush.wave=p.drawBrush.wave.normalized();
     PitchViewport view;view.linear=p.spectrumMode;view.zoom=std::clamp(p.pitchZoom,PitchViewport::minZoom,view.maximumZoom());view.bottom=p.pitchBottom;view.scroll(0);p.pitchBottom=view.bottom;p.pitchZoom=view.zoom;
     return p;
@@ -116,6 +121,10 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
     out.imbue(std::locale::classic());out<<std::setprecision(std::numeric_limits<float>::max_digits10);
     out<<"# Spectral Sketchbook preferences. Canvas/audio data is not stored here.\nversion=1\n"
        <<"draw.radius="<<drawBrush.radius<<'\n'
+       <<"picker.snap_nearest="<<pickerSnapNearest<<'\n'
+       <<"picker.free_spin="<<pickerFreeSpin<<'\n'
+       <<"picker.rotation="<<pickerRotation<<'\n'
+       <<"draw.wave_triangle="<<drawBrush.wave.triangleDensity<<'\n'
        <<"ui.color_vision="<<int(colorVision)<<'\n'
        <<"draw.wave_left="<<drawBrush.wave.left<<'\n'<<"draw.wave_right="<<drawBrush.wave.right<<'\n'
        <<"draw.softness="<<drawBrush.softness<<'\n'
@@ -145,7 +154,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
        <<"window.width="<<windowWidth<<'\n'<<"window.height="<<windowHeight<<'\n'
        <<"window.x="<<windowX<<'\n'<<"window.y="<<windowY<<'\n'
        <<"window.position="<<windowPosition<<'\n'<<"window.maximized="<<maximized<<'\n';
-    constexpr std::array names={"select","brush","erase"};
+    constexpr std::array names={"select","brush","erase","sample"};
     for(size_t i=0;i<names.size();++i) out<<"hotkey."<<names[i]<<".key="<<toolHotkeys[i].key<<'\n'
         <<"hotkey."<<names[i]<<".modifiers="<<toolHotkeys[i].modifiers<<'\n';
     out.close();

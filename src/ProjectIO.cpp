@@ -15,14 +15,14 @@
 namespace drawdaw {
 namespace {
 constexpr std::array<char,8> magic{'S','S','K','P','R','O','J','\0'};
-constexpr uint32_t version=9;
+constexpr uint32_t version=10;
 void validateColor(const Spectrogram& image) {
     if(image.timbre.empty()) return;
     if(image.timbre.size()!=image.energy.size()) throw std::runtime_error("Invalid project color dimensions.");
     for(int row=0;row<image.rowCount();++row) for(int x=0;x<image.width;++x) {
         auto c=image.colorAt(x,row);float amplitude=image.paintedAt(x,row);
-        if(!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || !std::isfinite(c.left) || !std::isfinite(c.right) || c.left<0 || c.right<0 || std::max(c.left,c.right)>3*amplitude+.000001f || c.r<0 || c.g<0 || c.b<0 ||
-           std::max({c.r,c.g,c.b})>amplitude+.000001f || (amplitude>0 && c.r+c.g+c.b<=0))
+        if(!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || !std::isfinite(c.left) || !std::isfinite(c.right) || c.left<0 || c.right<0 || !std::isfinite(c.triangleDensity) || (c.triangleDensity<0 && c.triangleDensity!=-1) || c.triangleDensity>amplitude+.000001f || std::max(c.left,c.right)>4*amplitude+.000001f || c.r<0 || c.g<0 || c.b<0 ||
+           std::max({c.r,c.g,c.b})>amplitude+.000001f || (amplitude>0 && c.total()<=0))
             throw std::runtime_error("Project contains invalid waveform colors.");
     }
 }
@@ -55,9 +55,9 @@ std::vector<float> floats(std::istream& in,size_t count,bool grid,ImportControl*
 }
 void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
         bool source=image.sourcePcm && image.reference;
-        bool stereoColors=false;
-        if(!image.timbre.empty()) for(auto c:image.timbre) stereoColors|=c.left+c.right>0;
-        if(source) for(auto c:image.reference->colors) stereoColors|=c.left+c.right>0;
+        bool stereoColors=false,explicitColors=false;
+        if(!image.timbre.empty()) for(auto c:image.timbre) {stereoColors|=c.left+c.right>0;explicitColors|=c.triangleDensity>=0;}
+        if(source) for(auto c:image.reference->colors) {stereoColors|=c.left+c.right>0;explicitColors|=c.triangleDensity>=0;}
         if(image.sourceRightPcm && (!source || image.sourceRightPcm->size()!=image.sourcePcm->size())) throw std::runtime_error("Invalid right source channel.");
         if(image.width<1 || image.energy.size()!=size_t(image.width)*image.rowCount() || image.lengthSamples<0 ||
            image.sourceOffset<0 || image.sourceEnd<0 ||
@@ -70,7 +70,7 @@ void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
             if(baseline.colors.size()!=baseline.energy.size() || baseline.gray.size()!=baseline.energy.size()) throw std::runtime_error("Invalid retained canvas color dimensions.");
             for(size_t i=0;i<baseline.energy.size();++i) {
                 auto c=baseline.colors[i];float gray=baseline.gray[i],amplitude=baseline.energy[i];
-                if(!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || !std::isfinite(gray) || !std::isfinite(c.left) || !std::isfinite(c.right) || c.left<0 || c.right<0 || std::max(c.left,c.right)>3*amplitude+.000001f || std::min({c.r,c.g,c.b,gray})<0 || std::max({c.r,c.g,c.b,gray})>amplitude+.000001f) throw std::runtime_error("Invalid retained canvas colors.");
+                if(!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || !std::isfinite(gray) || !std::isfinite(c.left) || !std::isfinite(c.right) || c.left<0 || c.right<0 || !std::isfinite(c.triangleDensity) || (c.triangleDensity<0 && c.triangleDensity!=-1) || c.triangleDensity>amplitude+.000001f || std::max(c.left,c.right)>4*amplitude+.000001f || std::min({c.r,c.g,c.b,gray})<0 || std::max({c.r,c.g,c.b,gray})>amplitude+.000001f) throw std::runtime_error("Invalid retained canvas colors.");
             }
         }
         if(!image.phaseSeeds.empty() && image.phaseSeeds.size()!=image.energy.size()) throw std::runtime_error("Invalid stroke phase dimensions.");
@@ -79,7 +79,7 @@ void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
            image.layers.size()>=Spectrogram::maxLayers || (!root && !image.layers.empty()))
             throw std::runtime_error("Invalid layer settings.");
         out.write(magic.data(),magic.size());u32(out,version);u32(out,Spectrogram::sampleRate);u32(out,image.rowCount());
-        u32(out,image.width);u32(out,image.lengthSamples);u32(out,(source?1:0)|(!image.timbre.empty()?2:0)|(!image.visible?4:0)|(!image.phaseSeeds.empty()?8:0)|(!image.phaseRows.empty()?16:0)|(source && !image.reference->colors.empty()?32:0)|(stereoColors?64:0)|(image.sourceRightPcm?128:0));
+        u32(out,image.width);u32(out,image.lengthSamples);u32(out,(source?1:0)|(!image.timbre.empty()?2:0)|(!image.visible?4:0)|(!image.phaseSeeds.empty()?8:0)|(!image.phaseRows.empty()?16:0)|(source && !image.reference->colors.empty()?32:0)|(stereoColors?64:0)|(image.sourceRightPcm?128:0)|(explicitColors?256:0));
         u32(out,image.sourceOffset);u32(out,source?image.sourceEnd:0);
         u32(out,source?uint32_t(image.sourcePcm->size()):0);u32(out,source?image.reference->width:0);
         u32(out,image.phaseSeed);u32(out,std::bit_cast<uint32_t>(image.layerGain));u32(out,image.muted?1:0);
@@ -94,6 +94,7 @@ void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
                 colors.clear();for(int row=0;row<image.rowCount();++row) for(int x=0;x<image.width;++x) {auto c=image.colorAt(x,row);colors.push_back(c.left);colors.push_back(c.right);}
                 floats(out,colors,false);
             }
+            if(explicitColors) {colors.clear();for(int row=0;row<image.rowCount();++row) for(int x=0;x<image.width;++x) colors.push_back(image.colorAt(x,row).triangleDensity);floats(out,colors,false);}
         }
         if(!image.phaseSeeds.empty()) for(auto seed:image.phaseSeeds) u32(out,seed);
         if(!image.phaseRows.empty()) for(auto row:image.phaseRows) u32(out,row);
@@ -104,6 +105,7 @@ void writeImage(std::ostream& out,const Spectrogram& image,bool root) {
                 for(auto c:image.reference->colors) {colors.push_back(c.r);colors.push_back(c.g);colors.push_back(c.b);}
                 floats(out,colors,true);floats(out,image.reference->gray,true);
                 if(stereoColors) {colors.clear();for(auto c:image.reference->colors) {colors.push_back(c.left);colors.push_back(c.right);}floats(out,colors,false);}
+                if(explicitColors) {colors.clear();for(auto c:image.reference->colors) colors.push_back(c.triangleDensity);floats(out,colors,false);}
             }
             floats(out,*image.sourcePcm,false);
             if(image.sourceRightPcm) floats(out,*image.sourceRightPcm,false);
@@ -115,13 +117,13 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
     std::array<char,8> signature{};in.read(signature.data(),signature.size());
     if(signature!=magic) throw std::runtime_error("This file is not a Spectral Sketchbook project.");
     uint32_t format=u32(in);
-    if(format!=3 && format!=4 && format!=5 && format!=6 && format!=7 && format!=8 && format!=version) throw std::runtime_error("Unsupported project version. This build opens versions 3 through 9 projects.");
+    if(format!=3 && format!=4 && format!=5 && format!=6 && format!=7 && format!=8 && format!=9 && format!=version) throw std::runtime_error("Unsupported project version. This build opens project versions 3 through 10.");
     uint32_t sampleRate=u32(in),storedRows=u32(in);
     if(sampleRate!=Spectrogram::sampleRate || (storedRows!=Spectrogram::rows && storedRows!=Spectrogram::spectrumRows)) throw std::runtime_error("Unsupported project sample rate or pitch layout.");
     uint32_t width=u32(in),length=u32(in),flags=u32(in),offset=u32(in),end=u32(in),sourceCount=u32(in),referenceWidth=u32(in);
     constexpr auto max=uint32_t(std::numeric_limits<int>::max());
     bool source=(flags&1)!=0,colored=(flags&2)!=0;
-    if(!width || width>max || length>max || offset>max || end>max || sourceCount>max || referenceWidth>max || flags>(format>=9?255u:format>=8?63u:format>=7?31u:format>=6?15u:format>=5?7u:3u) || ((flags&128) && !source) || ((flags&64) && !colored && !(flags&32)) || ((flags&32) && !source) || ((flags&16) && !(flags&8)) ||
+    if(!width || width>max || length>max || offset>max || end>max || sourceCount>max || referenceWidth>max || flags>(format>=10?511u:format>=9?255u:format>=8?63u:format>=7?31u:format>=6?15u:format>=5?7u:3u) || ((flags&256) && !colored && !(flags&32)) || ((flags&128) && !source) || ((flags&64) && !colored && !(flags&32)) || ((flags&32) && !source) || ((flags&16) && !(flags&8)) ||
        (source && (!referenceWidth || !sourceCount || end>sourceCount)) || (!source && (end || sourceCount || referenceWidth)))
         throw std::runtime_error("Invalid project dimensions or source range.");
     Spectrogram image;image.width=int(width);image.lengthSamples=int(length);image.sourceOffset=int(offset);image.sourceEnd=int(end);
@@ -139,7 +141,7 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
     uint64_t cells=uint64_t(width)*storedRows,baseline=uint64_t(referenceWidth)*storedRows;
     if(cells>std::numeric_limits<size_t>::max()/(sizeof(float)*(colored?4:1)) || baseline>std::numeric_limits<size_t>::max()/sizeof(float))
         throw std::runtime_error("Project is too large for this platform.");
-    uint64_t payload=(cells*((colored?((flags&64)?6:4):1)+((flags&8)?1:0)+((flags&16)?1:0))+baseline*((flags&32)?((flags&64)?7:5):1)+uint64_t(sourceCount)*((flags&128)?2:1))*sizeof(float);
+    uint64_t payload=(cells*((colored?(4+((flags&64)?2:0)+((flags&256)?1:0)):1)+((flags&8)?1:0)+((flags&16)?1:0))+baseline*((flags&32)?(5+((flags&64)?2:0)+((flags&256)?1:0)):1)+uint64_t(sourceCount)*((flags&128)?2:1))*sizeof(float);
     auto position=in.tellg();
     if(position<0 || uint64_t(position)>fileSize || payload>fileSize-uint64_t(position)) throw std::runtime_error("Project size does not match its declared sample data.");
     image.energy=floats(in,size_t(cells),true,control,0,.25f);
@@ -147,6 +149,7 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
         auto colors=floats(in,size_t(cells)*3,true,control,.25f,.15f);image.timbre.resize(size_t(cells));
         for(size_t i=0;i<size_t(cells);++i) image.timbre[i]={colors[3*i],colors[3*i+1],colors[3*i+2]};
         if(flags&64) {auto pans=floats(in,size_t(cells)*2,false,control,.3f,.05f);for(size_t i=0;i<size_t(cells);++i) {image.timbre[i].left=pans[2*i];image.timbre[i].right=pans[2*i+1];}}
+        if(flags&256) {auto triangles=floats(in,size_t(cells),false,control,.35f,.04f);for(size_t i=0;i<size_t(cells);++i) image.timbre[i].triangleDensity=triangles[i];}
     }
     if(flags&8) {
         image.phaseSeeds.resize(size_t(cells));
@@ -174,8 +177,15 @@ Spectrogram readImage(std::istream& in,uint64_t fileSize,ImportControl* control,
             auto pans=floats(in,size_t(baseline)*2,false,control,.65f,.05f);
             for(size_t i=0;i<size_t(baseline);++i) {
                 float a=reference->energy[i],l=pans[2*i],r=pans[2*i+1];
-                if(l<0 || r<0 || std::max(l,r)>3*a+.000001f) throw std::runtime_error("Invalid retained stereo colors.");
+                if(l<0 || r<0 || std::max(l,r)>4*a+.000001f) throw std::runtime_error("Invalid retained stereo colors.");
                 reference->colors[i].left=l;reference->colors[i].right=r;
+            }
+        }
+        if((flags&256) && (flags&32)) {
+            auto triangles=floats(in,size_t(baseline),false,control,.7f,.04f);
+            for(size_t i=0;i<size_t(baseline);++i) {
+                float t=triangles[i];if((t<0 && t!=-1) || t>reference->energy[i]+.000001f) throw std::runtime_error("Invalid retained waveform weights.");
+                reference->colors[i].triangleDensity=t;
             }
         }
         image.reference=std::move(reference);
