@@ -2,6 +2,8 @@
 
 ## Controls and audio format
 
+A **RAM** readout below the note/frequency scale shows this app process's resident working set (Windows) or RSS (Linux), in MiB/GiB. It updates once a second on a background sampler. Hover for the metric description; GPU memory is excluded.
+
 The fixed grid of colored dots above the canvas's note/frequency scale shows background activity. Dots blink while their work type is queued or running, briefly remain lit after short jobs, and dim when idle. Hover the grid for the color legend and each task's current status. It covers strokes, audio synthesis, canvas and spectrogram rendering/analysis, pan overlays, selections, mode switches, project open/save, debug dumps, MP3 encoding, preference saves, and memory cleanup. Playback alone does not activate the synthesis dot.
 
 Pan animation and small cleanup jobs normally stay quiet. Pan rebuilds caused by drawing or view changes still light the dot; routine refreshes and cleanup light up when a job takes at least 8 ms or has a backlog of at least 16 jobs. This keeps an idle canvas's indicators quiet while still showing costly maintenance.

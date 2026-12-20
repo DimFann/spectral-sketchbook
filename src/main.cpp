@@ -31,6 +31,7 @@
 #include "ProjectIO.h"
 #include "SampleDump.h"
 #include "BackgroundActivity.h"
+#include "ProcessMemory.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
@@ -657,7 +658,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         SDL_UpdateTexture(texture,nullptr,blank.data(),Spectrogram::columns*4);SDL_UpdateTexture(baseTexture,nullptr,blank.data(),Spectrogram::columns*4);}
     int result=0;
     {
-    Spectrogram image; AudioEngine audio;SpectrumView spectrumView;LayerIcons layerIcons(renderer);BrushPanMask brushPanMask(renderer);
+    Spectrogram image; AudioEngine audio;SpectrumView spectrumView;ProcessMemory processMemory;LayerIcons layerIcons(renderer);BrushPanMask brushPanMask(renderer);
     image.setDrawingMode(savedPreferences.spectrumMode?1:savedPreferences.instrumentMode?2:0);
     Brush drawBrush=savedPreferences.drawBrush,eraserBrush=savedPreferences.eraserBrush;
     activeColorVision=savedPreferences.colorVision;
@@ -3456,6 +3457,13 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             dl->PopClipRect();
         }
         ImVec2 timelineMin{canvas.min.x-3,canvas.max.y+2};
+        ImGui::SetCursorScreenPos({origin.x+7,canvas.max.y+12});
+        if(auto ram=processMemory.snapshot()) {
+            double mib=double(*ram)/(1024*1024);
+            if(mib>=1024) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(muted),"RAM %.2f GiB",mib/1024);
+            else ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(muted),"RAM %.1f MiB",mib);
+        } else ImGui::TextDisabled("RAM --");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Resident memory used by this app (working set / RSS).\nUpdated once a second. GPU memory is excluded.");
         ImVec2 timelineMax{canvas.max.x+3,canvas.max.y+36};
         dl->AddRectFilled(timelineMin,timelineMax,IM_COL32(9,15,24,255));
         dl->AddRect({timelineMin.x+.5f,timelineMin.y+.5f},{timelineMax.x-.5f,timelineMax.y-.5f},IM_COL32(94,128,150,220));

@@ -160,6 +160,16 @@ This reports cold/unchanged stereo renders, four live-size edits, recomputed ton
 
 ## Stroke-only project regression
 
+For the five-second 1–2 kHz Notes/Spectrum benchmark, build and run `stroke_performance_bench` as described in the [performance report](stroke-synthesis-performance.md). It covers all four Notes waveforms and a blend, centered/panned output, painting versus synthesis, cache reuse, local/full edits, project reconstruction, and isolated envelope/pan optimization probes. The probes validate finite output, sample counts and maximum differences; they are excluded from the application. Timing results are observations rather than timing assertions in CTest.
+
 `stroke_project_tests` uses the application serializer and checks exact reconstructed canvas/stereo output across all 15 instruments, tool switches, phase seeds, canonical worker brush input, time deletion/copy/paste/moves, head/tail trims, partial erasing, lasso extraction/removal/movement, layers, shared geometry and clear. Dense smooth instrument input must reduce to its envelope endpoints before both live synthesis and saving. File-size budgets guard against accidental rendered payloads. Corruption, unsupported raw grids, atomic failure, old-format rejection and cancellation are covered.
 
 Historical grid/PCM persistence assertions in older DSP tests use `tests/GridProjectIO.*`, a test-only codec. They protect existing synthesis/cache behavior but do not provide application compatibility with old files. `file_tests` opens a newly generated stroke project through the actual background audio/cache preparation path.
+
+## Notes envelope optimization and RAM sampler
+
+`notes_envelope_tests` compares production output with `tests/ReferenceNotes.h`, a frozen pre-optimization renderer excluded from the app. Coverage includes all four bases, a four-way blend, legacy timbres, center/extreme/intermediate pan, layer/per-cell phase seeds, silent residual densities, varying pan and colors, local cached erasing, dense rows exercising the approximation budget, retained-source additions/erasing, fractional trims, exact save/reopen and cancellation. Output must be finite, have the same sample count and remain within 3e-6 of the reference.
+
+`process_memory_tests` validates native resident-byte queries and asynchronous publication by the sampler. The GUI smoke screenshots include the new bottom-left RAM readout; sampler queries never run on the input thread.
+
+Integration validation passed all 26 Windows test suites and the GUI smoke test. A separate Linux Release core build passed `notes_envelope_tests`, `process_memory_tests`, and `stroke_project_tests`.

@@ -378,30 +378,46 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
     const int count=image.lengthSamples,end=first+int(out.size());
     const int firstColumn=std::max(0,int(float(first)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate)-1);
     const int lastColumn=std::min(image.width-1,int(float(end)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate)+1);
+    // Compile only the requested time span of one row at a time. These small
+    // contiguous envelopes are disposable working memory, never project data.
+    std::vector<float> energy(size_t(image.width)+1,0),retained(imported?size_t(image.width)+1:0,0);
+    std::vector<WaveMix> colors(size_t(image.width)+1,WaveMix{0,0,0});
+    struct Rotation {double sine,cosine,cycle;};
+    std::vector<Rotation> rotations(image.phaseSeeds.empty()?0:size_t(image.width)+1);
+    double panErrorBudget=.000001; // Conservative pre-limiter sum across rows.
     for (int row=0; row<Spectrogram::rows; ++row) {
         if(control) {control->checkpoint();control->report((imported?.94f:.85f)+(imported?.04f:.13f)*row/Spectrogram::rows);}
-        int activeFirst=lastColumn+1,activeLast=-1;
+        int activeFirst=lastColumn+1,activeLast=-1;float peak=0;
         for(int x=firstColumn; x<=lastColumn; ++x) {
             float baseline=imported?image.retainedAt(x,row):0;
-            if(image.at(x,row)>baseline) {activeFirst=std::min(activeFirst,x);activeLast=x;}
+            energy[x]=image.at(x,row);if(imported) retained[x]=baseline;
+            if(energy[x]>baseline) {activeFirst=std::min(activeFirst,x);activeLast=x;peak=std::max(peak,energy[x]-baseline);}
         }
         if(activeLast<0) continue;
         int rowFirst=int(std::clamp(std::floor(double(activeFirst-1)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate)-2,double(first),double(end)));
         int rowEnd=int(std::clamp(std::ceil(double(activeLast+1)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate)+2,double(first),double(end)));
-        bool colored=false,panned=false;
-        if(!image.timbre.empty()) for(int x=firstColumn;x<=lastColumn;++x) {
-            auto mix=image.colorAt(x,row);
+        bool colored=false,panned=false,havePan=false;float minPan=1,maxPan=-1;
+        for(int x=firstColumn;!image.timbre.empty() && x<=lastColumn;++x) {
+            auto mix=image.colorAt(x,row);colors[x]=mix;
             colored|=mix.r>0 || mix.g>0 || mix.triangleDensity>0;panned|=mix.left!=mix.right;
+            // Include silent cells with residual densities, and implicit center
+            // pan, because they can affect interpolation at a stroke boundary.
+            if(mix.total()>0 || mix.left+mix.right>0) {
+                float pan=mix.pan();minPan=std::min(minPan,pan);maxPan=std::max(maxPan,pan);havePan=true;
+            }
         }
+        double panError=.035*peak*(double(maxPan-minPan)+4*std::numeric_limits<float>::epsilon());
+        bool fixedPan=!imported && rotations.empty() && !colored && channel && panned && havePan &&
+            maxPan-minPan<=.0000001f && panError<=panErrorBudget;
+        float pan=(minPan+maxPan)*.5f;
+        float fixedGain=channel<0?1-std::max(0.0f,pan):1+std::min(0.0f,pan);
+        if(fixedPan) panErrorBudget-=panError;
         const auto* bank=colored?&WaveOscillator::instance():nullptr;
         int level=WaveOscillator::levelFor(Spectrogram::frequency(row));
         double offset=double(rowFirst)+(imported?image.sourceOffset:0);
-        struct Rotation {double sine,cosine,cycle;};
-        std::vector<Rotation> rotations;
-        if(!image.phaseSeeds.empty()) {
-            rotations.resize(size_t(image.width)+1);
+        if(!rotations.empty()) {
             uint32_t lastSeed=0;int lastRow=-1;Rotation last{};bool haveLast=false;
-            for(int x=0;x<=image.width;++x) {
+            for(int x=firstColumn;x<=lastColumn;++x) {
                 auto seed=image.seedAt(x,row);
                 int origin=image.phaseRowAt(x,row);
                 if(!haveLast || seed!=lastSeed || origin!=lastRow) {double cycle=image.phaseAt(x,row);last={std::sin(2*std::numbers::pi*cycle),std::cos(2*std::numbers::pi*cycle),cycle};lastSeed=seed;lastRow=origin;haveLast=true;}
@@ -419,14 +435,16 @@ void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool
         for(int i=rowFirst; i<rowEnd; ++i) {
             if(control && (i&4095)==0) control->checkpoint();
             float t=float(i)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate;
-            float a=image.sample(t,row);
-            if(imported) a=std::max(0.0f,a-image.sampleRetained(t,row));
-            auto mix=colored || (channel && panned)?image.sampleColor(t,row):WaveMix{};
-            if(channel && panned) a*=mix.channelGain(channel);
+            int x=int(t);float fraction=t-x;bool inside=t>=0 && t<image.width;
+            float a=inside?std::lerp(energy[x],energy[x+1],fraction):0;
+            if(imported) a=std::max(0.0f,a-(inside?std::lerp(retained[x],retained[x+1],fraction):0));
+            WaveMix mix;
+            if(colored || (channel && panned && !fixedPan)) mix=inside?WaveMix::interpolate(colors[x],colors[x+1],fraction):WaveMix{0,0,0};
+            if(channel && panned) a*=fixedPan?fixedGain:mix.channelGain(channel);
             float wave=colored?bank->sample(mix,float(cycle),float(s),level):float(s);
             if(!rotations.empty() && a>0) {
-                int x=int(std::floor(t));float fraction=t-x;
-                float left=image.paintedAt(x,row)*(1-fraction),right=image.paintedAt(x+1,row)*fraction;
+                auto painted=[&](int column) {return column>=0 && column<image.width?std::max(0.0f,energy[column]-(imported?retained[column]:0)):0.0f;};
+                float left=painted(x)*(1-fraction),right=painted(x+1)*fraction;
                 auto shifted=[&](int column) {
                     if(column<0 || column>=image.width) return 0.0f;
                     const auto& rotation=rotations[size_t(column)];
