@@ -23,6 +23,7 @@ const InstrumentInfo& instrumentInfo(int preset);
 std::span<const InstrumentControl> instrumentControls(int preset);
 WaveMix instrumentDefaultWave(int preset,float pan=0);
 struct InstrumentPoint {double seconds=0,hz=55;float strength=1;};
+std::vector<InstrumentPoint> canonicalInstrumentPath(std::span<const InstrumentPoint>);
 struct InstrumentVoice {int offset=0;std::vector<float> samples;};
 InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint>,const InstrumentSettings&,WaveMix,uint32_t seed=0);
 // One gesture is one voice. Points are sorted in timeline order; pointer event

@@ -1,7 +1,7 @@
 #include "SynthesisCache.h"
 #include "ImportedSynthesis.h"
 #include "SpectralImport.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "StrokeWorker.h"
 #include "CanvasWorker.h"
 #include <chrono>
@@ -89,7 +89,7 @@ int main() {
     // Reproduce the user's dense converted project if the local fixture exists.
     auto file=std::filesystem::path(SPECTRAL_TEST_SAMPLES)/"probably_complicated.ssk";
     if(std::filesystem::exists(file)) {
-        auto loaded=loadProject(file);check(loaded.image.has_value(),"Dense retained fixture must load");
+        auto loaded=loadGridProject(file);check(loaded.image.has_value(),"Dense retained fixture must load");
         auto image=*loaded.image;SynthesisCache left(-1),rightCache(1);
         left.render(image);rightCache.render(image);
         auto edit=image;float top=float(edit.rowCount()-1),height=float(edit.rowCount());

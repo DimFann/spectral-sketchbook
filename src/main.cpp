@@ -784,6 +784,9 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     std::string importName;bool resumeAfterImport=false,importIsProject=false,exitAfterImport=false;
     std::filesystem::path projectFile;
     Spectrogram savedImage=image;
+    struct SaveResult {std::filesystem::path path;Spectrogram snapshot;std::string error;bool success=false;};
+    std::future<SaveResult> saveJob;
+    std::optional<std::pair<DocumentAction,std::string>> actionAfterSave;
     DocumentAction pendingAction=DocumentAction::None;
     std::string pendingOpenPath,titleCache;
     bool saveThenContinue=false;
@@ -912,6 +915,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     bool draggingFile=false,dropSelected=false;
     bool smokeDropStarted=false,smokeDropVerified=false;
     bool smokeCancelVerified=false,smokeImportCaptured=false;
+    bool smokeUnsavedPreserved=false;
     int smokeCancelStage=0,smokeCancelFrame=0;
     std::optional<Spectrogram> smokeBeforeCancel;
     Brush smokeBeforeCancelBrush;
@@ -919,6 +923,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     std::optional<Spectrogram> smokeBeforeTimbre,smokeColored;
     std::optional<std::pair<std::string,bool>> importAfterStroke;
     auto startImport=[&](const std::string& path,bool project=false) {
+        if(!project && !smoke) {status="Audio import is unavailable in stroke projects. Open a new .ssk stroke project instead.";return false;}
         if(pointer.paintBusy()) {pointer.finish(audio,image);importAfterStroke=std::pair{path,project};return true;}
         if(floating.active()) cancelFloating();
         if(!project && !isAudioImportPath(path)) {status="Drop an MP3, WAV, or .ssk project file.";return false;}
@@ -936,15 +941,17 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     std::optional<std::pair<DocumentAction,std::string>> actionAfterStroke;
     std::deque<SDL_Event> shortcutsAfterStroke;
     auto saveNow=[&](std::filesystem::path path) {
+        if(saveJob.valid()) {status="Saving project...";return;}
         if(!path.has_extension()) path+=".ssk";
-        std::string error;
-        if(!saveProject(path,image,error)) {status="Save failed: "+error;saveThenContinue=false;pendingAction=DocumentAction::None;return;}
-        projectFile=path;savedImage=image;status="Project saved.";
-        if(saveThenContinue) {saveThenContinue=false;applyPending();}
+        status="Saving strokes...";
+        saveJob=std::async(std::launch::async,[path=std::move(path),snapshot=image]() mutable {
+            SaveResult result;result.path=std::move(path);result.snapshot=std::move(snapshot);
+            result.success=saveProject(result.path,result.snapshot,result.error);return result;
+        });
     };
     auto saveDocument=[&](bool as) {
         if(floating.active()) {status="Enter commits the floating selection; Esc cancels it before saving.";return;}
-        if(editingBusy() || picker.busy()) return;
+        if(editingBusy() || picker.busy() || saveJob.valid()) return;
         pointer.finish(audio,image);
         if(as || projectFile.empty()) picker.show(window,FileAction::SaveProject);
         else saveNow(projectFile);
@@ -953,7 +960,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         auto action=pendingAction;auto path=pendingOpenPath;
         pendingAction=DocumentAction::None;pendingOpenPath.clear();saveThenContinue=false;
         if(action==DocumentAction::New) {
-            pointer.finish(audio,image);bool spectrum=image.selected().spectralMode;image=Spectrogram{};image.setSpectralMode(spectrum);pointer.history=EditHistory{pointer.history.limit()};
+            pointer.finish(audio,image);int mode=image.selected().drawingMode();image=Spectrogram{};image.setDrawingMode(mode);pointer.history=EditHistory{pointer.history.limit()};
             audio.installImport(std::vector<float>(Spectrogram::sampleCount,0));pointer.time.start=0;
             projectFile.clear();savedImage=image;status="New project.";
         } else if(action==DocumentAction::Open) {
@@ -962,6 +969,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         } else if(action==DocumentAction::Exit) running=false;
     };
     auto requestAction=[&](DocumentAction action,std::string path=std::string{}) {
+        if(saveJob.valid()) {actionAfterSave=std::pair{action,std::move(path)};return;}
         if(floating.active()) cancelFloating();
         if(pointer.paintBusy()) {pointer.finish(audio,image);actionAfterStroke=std::pair{action,std::move(path)};return;}
         if(pendingDrawingMode) {pendingDrawingMode.reset();conversionDontShowDraft=false;}
@@ -1715,8 +1723,10 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             SDL_Event out{};out.type=SDL_EVENT_PEN_PROXIMITY_OUT;out.pproximity.which=777;dispatch(out);
             SDL_Event mouse{};mouse.type=SDL_EVENT_MOUSE_MOTION;mouse.motion.windowID=SDL_GetWindowID(window);
             mouse.motion.x=canvas.min.x+250;mouse.motion.y=canvas.min.y+150;dispatch(mouse);
-            saveNow("smoke-project.ssk");image.energy[0]=.25f;
-            if(!image.timbre.empty()) image.timbre[0]={0,0,.25f};
+            // Imported-audio smoke coverage ends here. Projects now contain
+            // generated gestures only, so start the project lifecycle fixture.
+            image=Spectrogram{};image.stampProject(.2f,float(image.rowForHz(220)),.03f,2,0,.4f,false,{},0);
+            saveNow("smoke-project.ssk");image.stampProject(0,0,.01f,1,0,.25f,false,{},0);
             SDL_Event focus{};focus.type=SDL_EVENT_WINDOW_FOCUS_LOST;dispatch(focus);
             requestAction(DocumentAction::Exit);smokeProjectStage=1;smokeProjectFrame=frames;
         }
@@ -1731,10 +1741,12 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             tap.ptouch.y=(unsavedCancelControl.min.y+unsavedCancelControl.max.y)/2;dispatch(tap);
             smokeProjectStage=3;smokeProjectFrame=frames;
         } else if(smoke && smokeProjectStage==3 && frames>=smokeProjectFrame+3) {
-            bool preserved=pendingAction==DocumentAction::None && image.energy[0]==.25f && dirty();
+            smokeUnsavedPreserved=pendingAction==DocumentAction::None && image.energy[0]==.25f && dirty();
             SDL_Event key{};key.type=SDL_EVENT_KEY_DOWN;key.key.key=SDLK_S;key.key.mod=SDL_KMOD_CTRL;dispatch(key);
+            smokeProjectStage=31;smokeProjectFrame=frames;
+        } else if(smoke && smokeProjectStage==31 && frames>smokeProjectFrame && !saveJob.valid()) {
             auto saved=loadProject("smoke-project.ssk");
-            if(!preserved || dirty() || !saved.image || saved.image->energy!=image.energy) {
+            if(!smokeUnsavedPreserved || dirty() || !saved.image || saved.image->energy!=image.energy) {
                 SDL_Log("Unsaved changes/keyboard Save smoke check failed");result=9;running=false;
             }
             smokeProjectImage=image;requestAction(DocumentAction::New);
@@ -1878,6 +1890,16 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             if(dumped.cancelled) status="Sample dump cancelled.";
             else if(!dumped.success) status="Sample dump failed: "+dumped.error;
             else status="Sample values dumped to "+fileText(sampleDumpPath)+" ("+std::to_string(dumped.invalidValues)+" flagged values).";
+        }
+        if(saveJob.valid() && saveJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            auto saved=saveJob.get();
+            if(!saved.success) {status="Save failed: "+saved.error;saveThenContinue=false;pendingAction=DocumentAction::None;actionAfterSave.reset();}
+            else {
+                projectFile=std::move(saved.path);savedImage=std::move(saved.snapshot);
+                status=dirty()?"Project saved. Newer edits remain unsaved.":"Project saved.";
+                if(saveThenContinue) {saveThenContinue=false;if(!dirty()) applyPending();}
+                if(actionAfterSave) {auto action=std::move(*actionAfterSave);actionAfterSave.reset();requestAction(action.first,std::move(action.second));}
+            }
         }
         if(conversionProgressVisible && conversionJob.valid() && conversionJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             auto converted=conversionJob.get();
@@ -2609,8 +2631,8 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::BeginDisabled(pointer.paintBusy() || editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
             if(ImGui::BeginMenu("File")) {
                 if(ImGui::MenuItem("New","Ctrl+N",false,!encoder)) requestAction(DocumentAction::New);
-                if(ImGui::MenuItem("Save","Ctrl+S")) saveDocument(false);
-                if(ImGui::MenuItem("Save As...","Ctrl+Shift+S")) saveDocument(true);
+                if(ImGui::MenuItem("Save","Ctrl+S",false,!saveJob.valid())) saveDocument(false);
+                if(ImGui::MenuItem("Save As...","Ctrl+Shift+S",false,!saveJob.valid())) saveDocument(true);
                 if(ImGui::MenuItem("Open...","Ctrl+O",false,!encoder)) requestAction(DocumentAction::Open);
                 ImGui::Separator();
                 bool transferReady=!floating.active() && !audio.rendering && !pointer.stroke && !encoder && !picker.busy() && !editingBusy();
@@ -2619,7 +2641,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     if(ImGui::MenuItem("MP3 (320 kbps)...")) picker.show(window,FileAction::ExportMp3);
                     ImGui::EndMenu();
                 }
-                if(ImGui::MenuItem("Import...",nullptr,false,transferReady)) picker.show(window,FileAction::Import);
+                ImGui::MenuItem("Import (unavailable in stroke projects)",nullptr,false,false);
                 ImGui::Separator();
                 if(ImGui::BeginMenu("Settings")) {
                     int steps=pointer.history.limit();bool changed=false;
@@ -3734,6 +3756,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(smoke) SDL_Delay(8);
         else if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) SDL_Delay(16);
     }
+    if(saveJob.valid()) saveJob.get();
     if(sampleDumpJob.valid()) {sampleDumpControl->cancelRequested=true;sampleDumpJob.get();}
     if(selectionJob.valid()) {selectionControl->cancelRequested=true;selectionJob.get();}
     if(conversionJob.valid()) {conversionControl->cancelRequested=true;conversionJob.get();}

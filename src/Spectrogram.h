@@ -7,6 +7,7 @@
 #include <string>
 #include "WaveMix.h"
 #include "PagedGrid.h"
+#include "StrokeDocument.h"
 
 namespace drawdaw {
 // Quarter-semitone grid anchored just below 1 Hz; endpoints are clamped.
@@ -42,6 +43,7 @@ struct SpectralReference {
 };
 // Rows ascend in pitch; UI flips them so high notes appear at the top.
 struct Spectrogram {
+    StrokeSource strokes;
     static constexpr int columns = 384, sampleRate = 48000, rows = pitchRowCount(sampleRate);
     static constexpr double minFrequency=1.0, maxFrequency=sampleRate/2.0;
     static constexpr int spectrumSize=8192,spectrumRows=spectrumSize/2+1;
@@ -68,6 +70,7 @@ struct Spectrogram {
     bool instrumentMode=false;
     int drawingMode() const {return spectralMode?1:instrumentMode?2:0;}
     void setDrawingMode(int mode,ImportControl* control=nullptr);
+    bool stampProject(float seconds,float row,float secondsRadius,float rowRadius,float soft,float pressure,bool erase,WaveMix paint,uint32_t seed);
     int rowCount() const {return spectralMode?spectrumRows:rows;}
     double rowFrequency(double row) const {return spectralMode?std::clamp(row,0.0,double(spectrumRows-1))*spectrumBinHz:frequency(row);}
     double rowForHz(double hz) const {return spectralMode?std::clamp(hz/spectrumBinHz,0.0,double(spectrumRows-1)):rowForFrequency(hz);}

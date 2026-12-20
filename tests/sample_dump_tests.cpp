@@ -1,5 +1,5 @@
 #include "SampleDump.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include <bit>
 #include <chrono>
 #include <cstdlib>
@@ -17,7 +17,7 @@ int main() {
     auto reference=std::make_shared<SpectralReference>();reference->width=4;reference->energy.resize(image.energy.size());reference->energy[10]=1.00245917f;
     image.reference=reference;image.sourcePcm=std::make_shared<const std::vector<float>>(12,.1f);image.sourceEnd=12;
     std::string error;
-    check(!saveProject(folder/"rejected.ssk",image,error) && error=="Project contains invalid sample values.","Fixture must reproduce the reported save failure");
+    check(!saveGridProject(folder/"rejected.ssk",image,error) && error=="Project contains invalid sample values.","Fixture must reproduce the reported save failure");
     image.energy[6]=std::bit_cast<float>(uint32_t(0x7fc01234));image.energy[7]=-0.5f;
     image.retainedGain.reset(4,image.rowCount(),-1);image.retainedGain[9]=-2;
     image.sourceRightPcm=std::make_shared<const std::vector<float>>(12,std::numeric_limits<float>::infinity());

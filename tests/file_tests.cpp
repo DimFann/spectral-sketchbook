@@ -1,6 +1,6 @@
 #include "AudioEngine.h"
 #include "AudioFiles.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SynthesisCache.h"
 #include <chrono>
 #include <filesystem>
@@ -60,7 +60,9 @@ int main(int argc,char** argv) {
         auto imported=importAudio(utf8(wave),completed);
         check(imported.image && imported.image->lengthSamples==22050,"Native WAV import must preserve duration and support Unicode paths");
         check(completed->progress==1 && completed->phase==ImportPhase::Complete && imported.audio.size()==22050,"Import must finish analysis and render before publishing completion");
-        auto retained=*imported.image;
+        Spectrogram retained;retained.lengthSamples=22050;
+        retained.stampProject(.1f,float(retained.rowForHz(220)),.04f,2,0,.5f,false,{},4);
+        retained.setDrawingMode(2);
         retained.stamp(100,300,1000,700,3,0,.5f,false,0,699,0,.45f,WaveMix{1,0,0,.2f,.8f,0},1234);
         auto project=folder/"prepared-cache.ssk";std::string projectError;
         check(saveProject(project,retained,projectError),"Could not save prepared-cache project");

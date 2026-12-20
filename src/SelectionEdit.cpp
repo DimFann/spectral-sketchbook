@@ -11,6 +11,7 @@ float columnFor(int sample) {return float(double(sample)*Spectrogram::columnsPer
 // Added oscillators and their colors stay editable in their original grids.
 void rebase(Spectrogram& layer,ImportControl* control) {
     if(!layer.sourcePcm || !layer.reference) return;
+    StrokeRecording record(layer,StrokeOp::Rebase);
     auto old=layer.reference;bool filtered=inspectImportedEdits(layer,control).reductions;
     auto left=renderImportedSource(layer,filtered,control,-1);
     auto right=layer.sourceRightPcm?renderImportedSource(layer,filtered,control,1):std::vector<float>{};
@@ -38,6 +39,7 @@ SelectionClip copySelection(const Spectrogram& layer,int first,int last,ImportCo
     return clip;
 }
 void deleteSelection(Spectrogram& layer,int first,int last,ImportControl* control) {
+    StrokeRecording record(layer,StrokeOp::DeleteTime,{double(first),double(last)});
     first=std::clamp(first,0,layer.lengthSamples);last=std::clamp(last,first,layer.lengthSamples);
     if(first==last) return;
     rebase(layer,control);
@@ -64,6 +66,7 @@ void keepSelection(Spectrogram& layer,int first,int last,ImportControl* control)
     layer=std::move(clip.layer);layer.layers=std::move(children);layer.selectedLayer=selected;
 }
 void pasteSelection(Spectrogram& layer,const SelectionClip& clip,int at,ImportControl* control) {
+    StrokeRecording record(layer,StrokeOp::PasteTime,{double(at),double(clip.samples)},{strokeSource(clip.layer)});
     if(clip.samples<=0) return;
     at=std::max(0,at);
     if(at>std::numeric_limits<int>::max()-clip.samples-4096) throw std::runtime_error("Selection would exceed the supported timeline.");
@@ -126,6 +129,7 @@ SelectionMove prepareSelectionMove(const Spectrogram& layer,int first,int last,I
     rebase(move.source,control);return move;
 }
 void moveSelection(Spectrogram& layer,const SelectionMove& move,int at,ImportControl* control) {
+    StrokeRecording record(layer,StrokeOp::MoveTime,{double(move.first),double(move.last),double(at)},{strokeSource(move.source)},false);
     const auto& source=move.source;int count=move.last-move.first;at=std::max(0,at);
     if(count<=0) return;
     if(at>std::numeric_limits<int>::max()-count-4096) throw std::runtime_error("Selection would exceed the supported timeline.");

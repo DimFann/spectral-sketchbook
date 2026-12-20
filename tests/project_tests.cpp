@@ -1,4 +1,4 @@
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SpectralImport.h"
 #include <chrono>
 #include <fstream>
@@ -13,15 +13,15 @@ int main() {
     std::filesystem::create_directory(directory);
     auto path=directory/std::filesystem::path(u8"saved project \u00e9.ssk");std::string error;
     Spectrogram blank;
-    check(saveProject(path,blank,error),"Saving a blank project failed");
-    auto opened=loadProject(path);check(opened.image && *opened.image==blank,"Blank project did not round-trip");
+    check(saveGridProject(path,blank,error),"Saving a blank project failed");
+    auto opened=loadGridProject(path);check(opened.image && *opened.image==blank,"Blank project did not round-trip");
     std::vector<float> source(22050);
     for(size_t i=0;i<source.size();++i) source[i]=.04f*std::sin(2*3.141592653589793*440*i/Spectrogram::sampleRate);
     auto image=analyzeAudio(source);image.truncateBefore(1234);image.truncateAfter(8000);
     image.stamp(300,88,800,288,16,0,.4f,false,0,288,0,2);
     auto expected=synthesize(image);
-    check(saveProject(path,image,error),"Atomic replacement with an imported project failed");
-    opened=loadProject(path);
+    check(saveGridProject(path,image,error),"Atomic replacement with an imported project failed");
+    opened=loadGridProject(path);
     check(opened.image && opened.image->energy==image.energy && opened.image->width==image.width &&
           opened.image->lengthSamples==image.lengthSamples && opened.image->sourceOffset==image.sourceOffset &&
           opened.image->sourceEnd==image.sourceEnd,"Project lost edited grid, duration, or retained source bounds");
@@ -42,27 +42,27 @@ int main() {
         phased.setSpectralMode(!spectrum);
         check(phased.sourcePcm && phased.reference && !phased.reference->colors.empty(),"Converting randomized paint must retain audio and canvas colors");
         auto pcm=synthesize(phased);
-        check(saveProject(path,phased,error),"Saving per-stroke phase failed");auto reopened=loadProject(path);
+        check(saveGridProject(path,phased,error),"Saving per-stroke phase failed");auto reopened=loadGridProject(path);
         check(reopened.image && *reopened.image==phased && synthesize(*reopened.image)==pcm,"Project must preserve exact stroke seeds and sound in both modes");
         check(reopened.image->reference->colors==phased.reference->colors && reopened.image->reference->gray==phased.reference->gray,"Project must preserve converted canvas colors");
         auto malformed=phased;auto broken=std::make_shared<SpectralReference>(*phased.reference);broken->colors.pop_back();malformed.reference=broken;
-        check(!saveProject(path,malformed,error),"Malformed retained canvas colors must reject saving");
+        check(!saveGridProject(path,malformed,error),"Malformed retained canvas colors must reject saving");
         malformed=phased;malformed.phaseSeeds={1};
-        check(!saveProject(path,malformed,error),"Malformed phase dimensions must reject saving");
+        check(!saveGridProject(path,malformed,error),"Malformed phase dimensions must reject saving");
     }
     auto invalid=image;invalid.energy[0]=std::numeric_limits<float>::quiet_NaN();
-    check(!saveProject(path,invalid,error) && !error.empty(),"Invalid samples should reject save");
-    check(loadProject(path).image.has_value(),"Failed save damaged the previous project file");
+    check(!saveGridProject(path,invalid,error) && !error.empty(),"Invalid samples should reject save");
+    check(loadGridProject(path).image.has_value(),"Failed save damaged the previous project file");
     auto corrupt=directory/"bad.ssk";
     {std::ofstream out(corrupt,std::ios::binary);out<<"not a project";}
-    check(!loadProject(corrupt).image,"Invalid project magic was accepted");
+    check(!loadGridProject(corrupt).image,"Invalid project magic was accepted");
     {std::ifstream in(path,std::ios::binary);std::string header(48,'\0');in.read(header.data(),48);
      std::ofstream out(corrupt,std::ios::binary);out.write(header.data(),header.size());}
-    check(!loadProject(corrupt).image,"Truncated project payload was accepted");
+    check(!loadGridProject(corrupt).image,"Truncated project payload was accepted");
     ImportControl control;control.cancelRequested=true;
-    check(loadProject(path,&control).cancelled,"Project opening must be cancellable");
+    check(loadGridProject(path,&control).cancelled,"Project opening must be cancellable");
     check(isProjectPath("project.SSK") && !isProjectPath("project.wav"),"Project extension detection failed");
-    check(!saveProject(directory/"missing"/"save.ssk",blank,error),"Saving to a missing directory should fail cleanly");
+    check(!saveGridProject(directory/"missing"/"save.ssk",blank,error),"Saving to a missing directory should fail cleanly");
     std::filesystem::remove(path);std::filesystem::remove(corrupt);std::filesystem::remove(directory);
     std::cout<<"Project checks passed: self-contained round-trip, exact sound, source trims, Unicode, atomic failure, validation, cancellation.\n";
 }

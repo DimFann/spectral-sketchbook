@@ -17,7 +17,7 @@ Development of this project is AI assisted.
 
 ## Platform
 
-The supported desktop targets are Windows x64 and Linux x64, built with C++20. The application uses SDL3 and Dear ImGui, fetched at pinned revisions during CMake configuration. Windows builds use Visual Studio 2022 or newer with **Desktop development with C++**, a Windows SDK, Git, and CMake 3.24 or newer. Linux builds use GCC in an x64 WSL 2 distribution with CMake 3.24 or newer, `pkg-config`, and development files for an SDL3 display backend and at least one audio backend. On Ubuntu/WSL, install ALSA and PulseAudio support with `sudo apt-get install libasound2-dev libpulse-dev`. The first configure requires internet access. Windows Ink pen input is supported; FFmpeg on `PATH` is optional and required only for MP3 import/export.
+The supported desktop targets are Windows x64 and Linux x64, built with C++20. The application uses SDL3 and Dear ImGui, fetched at pinned revisions during CMake configuration. Windows builds use Visual Studio 2022 or newer with **Desktop development with C++**, a Windows SDK, Git, and CMake 3.24 or newer. Linux builds use GCC in an x64 WSL 2 distribution with CMake 3.24 or newer, `pkg-config`, and development files for an SDL3 display backend and at least one audio backend. On Ubuntu/WSL, install ALSA and PulseAudio support with `sudo apt-get install libasound2-dev libpulse-dev`. The first configure requires internet access. Windows Ink pen input is supported; FFmpeg on `PATH` is optional and required only for MP3 export. Projects use the new stroke-only format; legacy project files and audio import are unsupported.
 
 ## Build, test, and run
 

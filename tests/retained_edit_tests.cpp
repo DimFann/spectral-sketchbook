@@ -1,6 +1,6 @@
 #include "Spectrogram.h"
 #include "CanvasSampling.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SelectionEdit.h"
 #include "EditHistory.h"
 #include <algorithm>
@@ -75,16 +75,16 @@ int main() {
         check(std::all_of(audio.begin(),audio.end(),[](float v) {return std::abs(v)<.000001f;}),"Later mode changes must bake only surviving source and new paint");
     }
     auto path=std::filesystem::temp_directory_path()/("ssk-retained-edit-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ssk");
-    std::string error;check(saveProject(path,painted,error),error.c_str());auto loaded=loadProject(path);
+    std::string error;check(saveGridProject(path,painted,error),error.c_str());auto loaded=loadGridProject(path);
     check(loaded.image && *loaded.image==painted,"Saved projects must round-trip independent retained coverage");
     left=synthesizeLayer(*loaded.image,nullptr,-1);
     check(std::all_of(left.begin(),left.end(),[](float v) {return std::abs(v)<.000001f;}),"Reopening must not resurrect erased audio");
     auto invalid=painted;invalid.retainedGain[size_t(row)*invalid.width+192]=2;
-    check(!saveProject(path,invalid,error),"Invalid retained coverage must be rejected");
-    loaded=loadProject(path);check(loaded.image && *loaded.image==painted,"A rejected save must leave the existing project intact");
-    check(saveProject(path,converted,error),error.c_str());
+    check(!saveGridProject(path,invalid,error),"Invalid retained coverage must be rejected");
+    loaded=loadGridProject(path);check(loaded.image && *loaded.image==painted,"A rejected save must leave the existing project intact");
+    check(saveGridProject(path,converted,error),error.c_str());
     {std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);file.seekp(8);const char version10[]={10,0,0,0};file.write(version10,4);}
-    auto legacy=loadProject(path);check(legacy.image && legacy.image->retainedGain.empty(),"Version 10 retained projects must still open");
+    auto legacy=loadGridProject(path);check(legacy.image && legacy.image->retainedGain.empty(),"Version 10 retained projects must still open");
     legacy.image->stamp(192,float(Spectrogram::rows-1-row),383,float(Spectrogram::rows-1),2000,0,1,true);
     legacy.image->stamp(192,float(Spectrogram::rows-1-row),383,float(Spectrogram::rows-1),12,0,1,false,0,Spectrogram::rows-1,0,2,WaveMix{1,0,0,0,1,0});
     sampled=sampleSingleCanvas(*legacy.image,nullptr,row,CanvasColumn(0,2,192));

@@ -5,7 +5,7 @@
 #include "SynthesisCache.h"
 #include "BrushPreview.h"
 #include "EditHistory.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "CanvasWorker.h"
 #include <chrono>
 #include <cstdlib>
@@ -105,7 +105,7 @@ int main() {
         image.setSpectralMode(spectrum);
         check(synthesize(image,nullptr,-1)==expectedLeft && synthesize(image,nullptr,1)==expectedRight,"Repeated mode conversion must preserve stereo");
         auto path=std::filesystem::temp_directory_path()/("sketchbook-stereo-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ssk");
-        std::string error;check(saveProject(path,image,error),"Stereo project save failed");auto loaded=loadProject(path);
+        std::string error;check(saveGridProject(path,image,error),"Stereo project save failed");auto loaded=loadGridProject(path);
         check(loaded.image && *loaded.image==image && synthesize(*loaded.image,nullptr,-1)==expectedLeft && synthesize(*loaded.image,nullptr,1)==expectedRight,"Projects must preserve stereo audio and retained pan metadata");
         std::filesystem::remove(path);
         image.truncateBefore(1234);image.truncateAfter(7000);
@@ -114,9 +114,9 @@ int main() {
     {
         Spectrogram pair;pair.lengthSamples=12000;pair.stamp(100,100,400,400,12,0,.7f,false,0,Spectrogram::rows-1,0,.25f,direct);
         auto path=std::filesystem::temp_directory_path()/("sketchbook-pair-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ssk");
-        std::string error;check(saveProject(path,pair,error),"Saving editable literal weights failed");auto loaded=loadProject(path);
+        std::string error;check(saveGridProject(path,pair,error),"Saving editable literal weights failed");auto loaded=loadGridProject(path);
         check(loaded.image && *loaded.image==pair && synthesize(*loaded.image)==synthesize(pair),"Editable four-waveform densities must round-trip exactly");
-        auto invalid=pair;invalid.timbre[100*invalid.width+12].triangleDensity=-.5f;check(!saveProject(path,invalid,error),"Invalid literal-weight sentinels must reject saving");
+        auto invalid=pair;invalid.timbre[100*invalid.width+12].triangleDensity=-.5f;check(!saveGridProject(path,invalid,error),"Invalid literal-weight sentinels must reject saving");
         std::filesystem::remove(path);
     }
     // Opposite pan stamps merge deterministically, without repeated stamps drifting.

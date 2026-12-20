@@ -1,4 +1,4 @@
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SynthesisCache.h"
 #include "SpectrumView.h"
 #include "EditHistory.h"
@@ -58,19 +58,19 @@ int main() {
     auto folder=std::filesystem::temp_directory_path()/("sketchbook-layer-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directory(folder);auto path=folder/"layers.ssk";std::string error;
     image.visible=false;image.layers[0].visible=false;
-    check(saveProject(path,image,error),"Layered save failed");auto loaded=loadProject(path);
+    check(saveGridProject(path,image,error),"Layered save failed");auto loaded=loadGridProject(path);
     check(loaded.image && *loaded.image==image && synthesize(*loaded.image)==synthesize(image),"Layered project must preserve exact phases, mix, and settings");
-    check(saveProject(path,aligned,error),"Single-layer save failed");
+    check(saveGridProject(path,aligned,error),"Single-layer save failed");
     std::ifstream in(path,std::ios::binary);std::string data((std::istreambuf_iterator<char>(in)),{});in.close();
     auto legacy=data;legacy[8]=3;legacy.erase(48,24+aligned.layerName.size());
     {std::ofstream out(path,std::ios::binary);out.write(legacy.data(),legacy.size());}
-    loaded=loadProject(path);check(loaded.image && loaded.image->visible && *loaded.image==aligned && synthesize(*loaded.image)==old,"Version 3 projects must open with their original aligned phases");
+    loaded=loadGridProject(path);check(loaded.image && loaded.image->visible && *loaded.image==aligned && synthesize(*loaded.image)==old,"Version 3 projects must open with their original aligned phases");
     auto invalidFlags=data;invalidFlags[28]=char(static_cast<unsigned char>(invalidFlags[28])|64);
     {std::ofstream out(path,std::ios::binary);out.write(invalidFlags.data(),invalidFlags.size());}
-    check(!loadProject(path).image,"Unknown project flag bits must still be rejected");
+    check(!loadGridProject(path).image,"Unknown project flag bits must still be rejected");
     auto invalid=data;invalid[64]=16;
     {std::ofstream out(path,std::ios::binary);out.write(invalid.data(),invalid.size());}
-    check(!loadProject(path).image,"Invalid layer counts must be rejected");
+    check(!loadGridProject(path).image,"Invalid layer counts must be rejected");
     auto square=synthesize(aligned);aligned.timbre.clear();auto sine=synthesize(aligned);
     auto squareGrid=analyzeMagnitude(square),sineGrid=analyzeMagnitude(sine);
     int third=int(std::round(Spectrogram::rowForFrequency(1320)));float squarePeak=0,sinePeak=0;

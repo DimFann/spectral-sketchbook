@@ -29,6 +29,7 @@ double Spectrogram::rowForFrequency(double hz) {
     return 4*(69+12*std::log2(hz/440)-lowMidi);
 }
 void Spectrogram::clear() {
+    strokes.reset();
     energy.reset(width,rowCount(),0.0f);
     timbre.clear();retainedGain.clear();phaseSeeds.clear();phaseRows.clear();
     sourcePcm.reset();sourceRightPcm.reset();reference.reset();sourceOffset=0;sourceEnd=0;
@@ -76,6 +77,7 @@ bool Spectrogram::sameSnapshot(const Spectrogram& other) const {
 size_t Spectrogram::retainedBytesComparedTo(const Spectrogram& next) const {
     size_t bytes=sizeof(Spectrogram)+energy.retainedBytesComparedTo(next.energy)+retainedGain.retainedBytesComparedTo(next.retainedGain)+timbre.retainedBytesComparedTo(next.timbre)+
         phaseSeeds.retainedBytesComparedTo(next.phaseSeeds)+phaseRows.retainedBytesComparedTo(next.phaseRows);
+    if(strokes && strokes!=next.strokes) bytes+=sizeof(StrokeOperation)+strokes->values.size()*sizeof(double)+strokes->inputs.size()*sizeof(StrokeSource);
     if(sourcePcm && sourcePcm!=next.sourcePcm) bytes+=sourcePcm->size()*sizeof(float);
     if(sourceRightPcm && sourceRightPcm!=next.sourceRightPcm) bytes+=sourceRightPcm->size()*sizeof(float);
     if(reference && reference!=next.reference) bytes+=reference->energy.size()*sizeof(float)+reference->colors.size()*sizeof(WaveMix)+reference->gray.size()*sizeof(float);
@@ -101,6 +103,7 @@ void Spectrogram::resizeWidth(int count) {
 }
 void Spectrogram::truncateAfter(int cut) {
     for(auto& l:layers) l.truncateAfter(cut);
+    StrokeRecording record(*this,StrokeOp::Tail,{double(cut)});
     if(cut>=lengthSamples) return;
     lengthSamples=std::clamp(cut,0,lengthSamples);
     if(sourcePcm) sourceEnd=int(std::min<long long>(sourceEnd,static_cast<long long>(sourceOffset)+lengthSamples));
@@ -112,7 +115,7 @@ void Spectrogram::truncateAfter(int cut) {
         for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x)
             next->energy[size_t(row)*width+x]=float(x)/columnsPerSecond<seconds()?reference->at(x,row):0;
         if(!reference->colors.empty()) {
-            next->colors.resize(next->energy.size());next->gray.resize(next->energy.size());
+            next->colors.resize(next->energy.size(),WaveMix{0,0,0});next->gray.resize(next->energy.size());
             for(int row=0;row<rowCount();++row) for(int x=0;x<width;++x) if(float(x)/columnsPerSecond<seconds()) {
                 next->colors[size_t(row)*width+x]=reference->colorAt(x,row);next->gray[size_t(row)*width+x]=reference->grayAt(x,row);
             }
@@ -122,8 +125,10 @@ void Spectrogram::truncateAfter(int cut) {
 }
 void Spectrogram::truncateBefore(int cut) {
     cut=std::clamp(cut,0,mixedLength());if(!cut) return;
-    Spectrogram next;next.spectralMode=spectralMode;next.instrumentMode=instrumentMode;next.lengthSamples=std::max(0,lengthSamples-cut);
+    // Children have their own procedural roots.
     for(auto& l:layers) l.truncateBefore(cut);
+    StrokeRecording record(*this,StrokeOp::Head,{double(cut)});
+    Spectrogram next;next.spectralMode=spectralMode;next.instrumentMode=instrumentMode;next.lengthSamples=std::max(0,lengthSamples-cut);
     next.layers=std::move(layers);next.selectedLayer=selectedLayer;
     next.layerIdentity=layerIdentity;next.layerName=layerName;next.layerGain=layerGain;next.muted=muted;next.visible=visible;next.phaseSeed=phaseSeed;
     next.resizeWidth(int(std::ceil(next.seconds()*columnsPerSecond))+1);
@@ -151,7 +156,7 @@ void Spectrogram::truncateBefore(int cut) {
         for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x)
             baseline->energy[size_t(row)*next.width+x]=next.lengthSamples?reference->sample(x+offset,row):0;
         if(!reference->colors.empty()) {
-            baseline->colors.resize(baseline->energy.size());baseline->gray.resize(baseline->energy.size());
+            baseline->colors.resize(baseline->energy.size(),WaveMix{0,0,0});baseline->gray.resize(baseline->energy.size());
             for(int row=0;row<rowCount();++row) for(int x=0;x<next.width;++x) if(next.lengthSamples) {
                 baseline->colors[size_t(row)*next.width+x]=reference->sampleColor(x+offset,row);
                 baseline->gray[size_t(row)*next.width+x]=reference->sampleGray(x+offset,row);
@@ -179,8 +184,13 @@ void Spectrogram::truncateBefore(int cut) {
     *this=std::move(next);
 }
 bool Spectrogram::stamp(float x, float y, float w, float h, float r, float soft, float p, bool erase, float bottomRow, float topRow,float timeStart,float timeSpan,WaveMix paint,uint32_t strokeSeed) {
+    if(w<=0 || h<=0 || topRow<=bottomRow || timeSpan<=0 || r<=0) return false;
+    return stampProject(timeStart+x/w*timeSpan,topRow-y/h*(topRow-bottomRow),r/w*timeSpan,r/h*(topRow-bottomRow),soft,p,erase,paint,strokeSeed);
+}
+bool Spectrogram::stampProject(float seconds,float row,float timeRadius,float pitchRadius,float soft,float p,bool erase,WaveMix paint,uint32_t strokeSeed) {
+    StrokeRecording record(*this,StrokeOp::Stamp,{seconds,row,timeRadius,pitchRadius,soft,p,double(erase),paint.r,paint.g,paint.b,paint.left,paint.right,paint.triangleDensity,double(strokeSeed)});
     if(spectralMode) paint={0,0,1,paint.left,paint.right};
-    BrushRaster raster(x,y,w,h,r,soft,p,bottomRow,topRow,timeStart,timeSpan,rowCount());
+    BrushRaster raster(seconds,row,timeRadius,pitchRadius,soft,p,rowCount());
     if(!erase && raster.pressure<minimumEnergy) return false;
     bool changed=false;int previousWidth=width,previousLength=lengthSamples;
     if(!erase && raster.pressure>0 && raster.x1>=width) {
@@ -225,6 +235,7 @@ void Spectrogram::setSpectralMode(bool enabled,ImportControl* control) {
 void Spectrogram::setDrawingMode(int mode,ImportControl* control) {
     if(control) {control->checkpoint();control->phase=ImportPhase::Rendering;}
     if(drawingMode()==mode) return;
+    StrokeRecording record(*this,StrokeOp::Mode,{double(mode)});
     const bool enabled=mode==1;
     const auto& existingEnergy=energy;
     if(!reference && std::none_of(existingEnergy.begin(),existingEnergy.end(),[](float value) {return value>0;})) {

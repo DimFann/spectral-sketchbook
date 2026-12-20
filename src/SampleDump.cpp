@@ -88,10 +88,39 @@ struct Writer {
             auto v=values[i];switch(c) {case 0:return v.r;case 1:return v.g;case 2:return v.b;case 3:return v.left;case 4:return v.right;default:return v.triangleDensity;}
         },c<3?Rule::Unit:c==5?Rule::Coverage:Rule::Nonnegative);
     }
+    void retainedColors(const Spectrogram& image,const std::string& path) {
+        if(!image.reference || image.reference->colors.empty()) return;
+        const auto& ref=*image.reference;
+        out<<"\nRETAINED_COLOR_RELATIONSHIPS "<<path<<"\nrule=Each color/gray density <= its reference amplitude; pan density <= 4 * amplitude; tolerance 0.000001\n";
+        if(ref.colors.size()!=ref.energy.size() || ref.gray.size()!=ref.energy.size()) {
+            out<<"invalid_cells=1\ninvalid_dimensions energy="<<ref.energy.size()<<" colors="<<ref.colors.size()<<" gray="<<ref.gray.size()<<"\n";++invalid;return;
+        }
+        size_t bad=0;std::string examples;
+        for(size_t i=0;i<ref.energy.size();++i) {
+            if((i&4095)==0) checkpoint();
+            auto c=ref.colors[i];float amplitude=ref.energy[i],gray=ref.gray[i];const char* why="";
+            if(!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || !std::isfinite(c.triangleDensity) || !std::isfinite(c.left) || !std::isfinite(c.right) || !std::isfinite(gray)) why="nonfinite_retained_color";
+            else if(std::min({c.r,c.g,c.b,c.left,c.right,gray})<0 || (c.triangleDensity<0 && c.triangleDensity!=-1)) why="negative_retained_color";
+            else if(std::max({c.r,c.g,c.b,c.triangleDensity,gray})>amplitude+.000001f) why="color_exceeds_amplitude";
+            else if(std::max(c.left,c.right)>4*amplitude+.000001f) why="pan_exceeds_amplitude";
+            if(!*why) continue;
+            ++bad;
+            if(bad<=32) {
+                examples+="invalid index=";number(examples,i);
+                if(ref.width>0) {examples+=" row=";number(examples,i/size_t(ref.width));examples+=" column=";number(examples,i%size_t(ref.width));}
+                examples+=" amplitude=";decimal(examples,amplitude);
+                examples+=" saw_r=";decimal(examples,c.r);examples+=" square_g=";decimal(examples,c.g);examples+=" sine_b=";decimal(examples,c.b);
+                examples+=" triangle=";decimal(examples,c.triangleDensity);examples+=" pan_left=";decimal(examples,c.left);examples+=" pan_right=";decimal(examples,c.right);examples+=" gray=";decimal(examples,gray);
+                examples+=" issue=";examples+=why;examples+='\n';
+            }
+        }
+        invalid+=bad;out<<"invalid_cells="<<bad<<"\n"<<examples;
+    }
     void layer(const Spectrogram& image,const std::string& path) {
         checkpoint();out<<"\nLAYER "<<path<<" name="<<std::quoted(image.layerName)<<"\nwidth="<<image.width<<" rows="<<image.rowCount()<<" length_samples="<<image.lengthSamples
             <<" mode="<<image.drawingMode()<<" selected_layer="<<image.selectedLayer<<" gain="<<image.layerGain<<" muted="<<image.muted<<" visible="<<image.visible
             <<" phase_seed="<<image.phaseSeed<<" source_offset="<<image.sourceOffset<<" source_end="<<image.sourceEnd<<"\n";
+        retainedColors(image,path);
         field(path+".energy",image.energy.size(),image.width,[&](size_t i) {return image.energy[i];},Rule::Unit);
         field(path+".retained_gain",image.retainedGain.size(),image.width,[&](size_t i) {return image.retainedGain[i];},Rule::Coverage);
         out<<"waveform_note=Raw stored densities; unwritten cells may use the implicit sine fallback when rendered/saved.\n";
@@ -124,6 +153,7 @@ SampleDumpResult dumpSampleValues(const std::filesystem::path& path,const Spectr
             <<"note=Snapshot of current document, including unsaved data. Values are not repaired or normalized.\n"
             <<"note=Grid row/column coordinates and PCM indices are zero-based. PCM time is index/sample_rate; grid time is column/"<<Spectrogram::columnsPerSecond<<" seconds.\n"
             <<"note=raw_bits preserves each float exactly, including NaN payloads. Invalid examples precede each complete field.\n"
+            <<"note=Flag totals include invalid retained color/amplitude relationships, even when each scalar is within range.\n"
             <<"note=Playback is the last published mono mix and may lag the document or reflect a floating selection.\n";
         Writer writer{out,control,valueCount(image)+(context.playbackMono?context.playbackMono->size():0)};
         writer.layer(image,"root");

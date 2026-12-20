@@ -1,4 +1,4 @@
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SynthesisCache.h"
 #include "PitchViewport.h"
 #include "CanvasRaster.h"
@@ -68,7 +68,7 @@ int main() {
     }
     auto fixture=std::filesystem::path(__FILE__).parent_path().parent_path()/"test_samples"/"phase_weird.ssk";
     if(std::filesystem::exists(fixture)) {
-        auto loaded=loadProject(fixture);check(loaded.image.has_value(),"Could not load phase_weird regression sample");
+        auto loaded=loadGridProject(fixture);check(loaded.image.has_value(),"Could not load phase_weird regression sample");
         const auto original=*loaded.image;auto converted=original;
         auto originalAudio=synthesize(original);
         converted.setSpectralMode(!original.spectralMode);
@@ -134,16 +134,16 @@ int main() {
     }
     auto folder=std::filesystem::temp_directory_path()/("sketchbook-modes-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directory(folder);auto path=folder/"modes.ssk";std::string error;
-    check(saveProject(path,image,error),"Saving mixed drawing modes failed");auto loaded=loadProject(path);
+    check(saveGridProject(path,image,error),"Saving mixed drawing modes failed");auto loaded=loadGridProject(path);
     check(loaded.image && *loaded.image==image && synthesize(*loaded.image)==synthesize(image),"Project must preserve modes, bin grids, phases, and mix");
     auto source=std::vector<float>(8000,.01f);auto imported=analyzeAudio(source);imported.setSpectralMode(true);
     check(synthesize(imported)==source,"Changing an imported layer's mode must retain original PCM exactly");
-    check(saveProject(path,imported,error),"Saving converted imported spectrum failed");loaded=loadProject(path);
+    check(saveGridProject(path,imported,error),"Saving converted imported spectrum failed");loaded=loadGridProject(path);
     check(loaded.image && loaded.image->rowCount()==4097 && synthesize(*loaded.image)==source,"Imported spectrum references must preserve native dimensions and source samples");
-    Spectrogram legacy;check(saveProject(path,legacy,error),"Legacy fixture save failed");
+    Spectrogram legacy;check(saveGridProject(path,legacy,error),"Legacy fixture save failed");
     std::ifstream in(path,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(in)),{});in.close();bytes[8]=4;bytes.erase(68,4);
     {std::ofstream out(path,std::ios::binary);out.write(bytes.data(),bytes.size());}
-    loaded=loadProject(path);check(loaded.image && !loaded.image->spectralMode && *loaded.image==legacy,"Version 4 projects must remain Notes mode");
+    loaded=loadGridProject(path);check(loaded.image && !loaded.image->spectralMode && *loaded.image==legacy,"Version 4 projects must remain Notes mode");
     std::filesystem::remove(path);std::filesystem::remove(folder);
     std::cout<<"Drawing-mode checks passed: scales, frequency anchoring, direct FFT energy, no extra harmonics, stable phases, overlap cache, preview, mixed-mode layers, persistence, and legacy compatibility.\n";
 }

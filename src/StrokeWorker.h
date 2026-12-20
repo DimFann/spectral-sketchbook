@@ -51,7 +51,7 @@ public:
                 if(command.initial) image=std::move(*command.initial);
                 before=image;first=true;changed=false;damage.reset();instrumentPath.clear();instrumentPending=false;
                 nextInstrumentPublish=std::chrono::steady_clock::now();
-            } else if(command.type==2) {renderInstrument();publish(true);}
+            } else if(command.type==2) {renderInstrument();if(before) compactStroke(image.selected(),before->selected());publish(true);}
             else {
                 const auto& p=command.point;
                 if(image.selected().instrumentMode && !p.brush.erase) {

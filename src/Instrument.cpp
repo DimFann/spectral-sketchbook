@@ -6,19 +6,40 @@
 #include <array>
 
 namespace drawdaw {
-InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
-    if(input.empty()) return {};
-    auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
-    const bool sustained=instrumentInfo(settings.preset).sustained;
+std::vector<InstrumentPoint> canonicalInstrumentPath(std::span<const InstrumentPoint> input) {
     std::vector<InstrumentPoint> points(input.begin(),input.end());
+    std::erase_if(points,[](auto p){return !std::isfinite(p.seconds) || !std::isfinite(p.hz) || !std::isfinite(p.strength) || p.seconds<0;});
     std::stable_sort(points.begin(),points.end(),[](auto a,auto b) {return a.seconds<b.seconds;});
     std::vector<InstrumentPoint> path;
     for(auto point:points) {
-        if(!std::isfinite(point.seconds) || !std::isfinite(point.hz) || !std::isfinite(point.strength) || point.seconds<0) continue;
         point.hz=std::clamp(point.hz,1.0,20000.0);point.strength=std::clamp(point.strength,0.0f,1.0f);
         if(!path.empty() && point.seconds-path.back().seconds<1.0/Spectrogram::sampleRate) {point.strength=std::max(point.strength,path.back().strength);path.back()=point;}
         else path.push_back(point);
     }
+    if(path.size()<3) return path;
+    // Bound error in the renderer's actual log-pitch and pressure envelopes.
+    // Canonicalize before both live rendering and recording, never just on save.
+    std::vector<bool> keep(path.size(),false);keep.front()=keep.back()=true;
+    std::vector<std::pair<size_t,size_t>> pending{{0,path.size()-1}};
+    constexpr double pitchError=.05*std::numbers::ln2/1200,pressureError=1.0/4096;
+    while(!pending.empty()) {
+        auto [first,last]=pending.back();pending.pop_back();double error=1;size_t split=first;
+        double start=std::log(path[first].hz),finish=std::log(path[last].hz);
+        for(size_t i=first+1;i<last;++i) {
+            double t=(path[i].seconds-path[first].seconds)/(path[last].seconds-path[first].seconds);
+            double e=std::max(std::abs(std::log(path[i].hz)-std::lerp(start,finish,t))/pitchError,
+                              std::abs(double(path[i].strength)-std::lerp(double(path[first].strength),double(path[last].strength),t))/pressureError);
+            if(e>error) {error=e;split=i;}
+        }
+        if(split!=first) {keep[split]=true;pending.emplace_back(first,split);pending.emplace_back(split,last);}
+    }
+    std::vector<InstrumentPoint> compact;for(size_t i=0;i<path.size();++i) if(keep[i]) compact.push_back(path[i]);return compact;
+}
+InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+    if(input.empty()) return {};
+    auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
+    const bool sustained=instrumentInfo(settings.preset).sustained;
+    auto path=canonicalInstrumentPath(input);
     if(path.empty() || std::none_of(path.begin(),path.end(),[](auto p){return p.strength>0;})) return {};
     constexpr double rate=Spectrogram::sampleRate,pi=std::numbers::pi;
     double start=path.front().seconds,held=std::max(.04,path.back().seconds-start);
@@ -141,13 +162,17 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     return {offset,std::move(voice)};
 }
 bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
-    if(input.empty() || layer.spectralMode) return false;
-    auto rendered=renderInstrumentVoice(input,settings,wave,seed);
+    auto path=canonicalInstrumentPath(input);
+    if(path.empty() || layer.spectralMode) return false;
+    auto rendered=renderInstrumentVoice(path,settings,wave,seed);
     if(rendered.samples.empty()) return false;
+    std::vector<double> recipe{double(settings.preset),settings.attack,settings.release,settings.brightness,settings.decay,settings.punch,settings.click,settings.noise,settings.metal,settings.spread,settings.character,settings.vibrato,settings.detune,settings.drive,wave.r,wave.g,wave.b,wave.left,wave.right,wave.triangleDensity,double(seed)};
+    for(auto p:path) {recipe.push_back(p.seconds);recipe.push_back(p.hz);recipe.push_back(p.strength);}
+    StrokeRecording record(layer,StrokeOp::Instrument,std::move(recipe));
     auto& voice=rendered.samples;int offset=rendered.offset,count=int(voice.size());
     constexpr double rate=Spectrogram::sampleRate;
-    // Analyze the generated voice for an honest spectral eraser mask. The
-    // original PCM, including its transient and phase, remains authoritative.
+    // Analyze the generated voice for a spectral eraser mask. Generated PCM
+    // is a disposable runtime cache of the recorded gesture.
     auto mask=analyzeMagnitude(voice);
     auto left=synthesizeLayer(layer,nullptr,-1),right=synthesizeLayer(layer,nullptr,1);
     int length=std::max(layer.lengthSamples,offset+count);

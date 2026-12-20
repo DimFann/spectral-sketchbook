@@ -1,6 +1,6 @@
 #include "Instrument.h"
 #include "Preferences.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -41,7 +41,7 @@ int main() {
         auto left=synthesize(layer,nullptr,-1),right=synthesize(layer,nullptr,1);
         check(power(left)>0 && power(right)==0,"Every preset must respect barrel pan");
         auto path=folder/(std::to_string(preset)+".ssk");std::string error;
-        check(saveProject(path,layer,error),error.c_str());auto loaded=loadProject(path);
+        check(saveGridProject(path,layer,error),error.c_str());auto loaded=loadGridProject(path);
         check(loaded.image && synthesize(*loaded.image,nullptr,-1)==left,"Every preset must retain exact project audio");
         layer.setDrawingMode(1);layer.setDrawingMode(0);layer.setDrawingMode(2);
         check(synthesize(layer,nullptr,-1)==left && power(synthesize(layer,nullptr,1))==0,"All presets must preserve stereo sound across mode switches");

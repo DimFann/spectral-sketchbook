@@ -1,6 +1,6 @@
 #include "Instrument.h"
 #include "Preferences.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SelectionEdit.h"
 #include "StrokeWorker.h"
 #include "SynthesisCache.h"
@@ -47,8 +47,8 @@ int main() {
     check(synthesize(old,nullptr,-1)==left,"Instrument edits must not mutate shared history sources");
     check(cache.render(instrument)==mixed,"Instrument cache must invalidate retained PCM edits");
     auto pathOnDisk=std::filesystem::temp_directory_path()/("instrument-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ssk");
-    std::string error;check(saveProject(pathOnDisk,instrument,error),error.c_str());
-    auto loaded=loadProject(pathOnDisk);check(loaded.image && loaded.image->drawingMode()==2 && synthesize(*loaded.image,nullptr,-1)==mixed,"Instrument project must restore mode and exact sound");
+    std::string error;check(saveGridProject(pathOnDisk,instrument,error),error.c_str());
+    auto loaded=loadGridProject(pathOnDisk);check(loaded.image && loaded.image->drawingMode()==2 && synthesize(*loaded.image,nullptr,-1)==mixed,"Instrument project must restore mode and exact sound");
     std::filesystem::remove(pathOnDisk);
     auto trimmed=instrument;trimmed.truncateBefore(4800);check(trimmed.instrumentMode,"Trims must preserve instrument mode");
     auto clip=copySelection(instrument,0,instrument.lengthSamples);check(clip.layer.instrumentMode,"Selection copies must retain instrument mode");

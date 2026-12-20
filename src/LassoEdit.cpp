@@ -45,6 +45,8 @@ std::vector<float> transpose(const std::vector<float>& pcm,int shift,bool spectr
     return out;
 }
 void pasteCaptured(Spectrogram& target,const Spectrogram& captured,const SelectionRegion& region,int at,int rowShift,ImportControl* control) {
+    auto args=strokeRegionValues(region);args.insert(args.begin(),{double(at),double(rowShift)});
+    StrokeRecording record(target,StrokeOp::RegionPaste,std::move(args),{strokeSource(captured)});
     int first=region.firstSample(),count=region.lastSample()-first;at=std::max(0,at);
     if(at>std::numeric_limits<int>::max()-count-4096) throw std::runtime_error("Selection exceeds the supported timeline.");
     auto source=captured;source.layers.clear();
@@ -107,6 +109,8 @@ void pasteCaptured(Spectrogram& target,const Spectrogram& captured,const Selecti
 }
 }
 RegionMove prepareRegionMove(const Spectrogram& layer,std::shared_ptr<const SelectionRegion> region,ImportControl* control) {
+    bool recording=strokeRecordingDepth==0;auto origin=recording?strokeSource(layer):StrokeSource{};
+    StrokeReplayScope scope;
     auto source=prepareSelectionMove(layer,0,layer.lengthSamples,control).source;
     RegionMove move{source,source,std::move(region)};auto& selected=move.selected;auto& remaining=move.remaining;selected.layers.clear();
     selected.energy.reset(source.width,source.rowCount(),0);selected.timbre.clear();
@@ -138,7 +142,13 @@ RegionMove prepareRegionMove(const Spectrogram& layer,std::shared_ptr<const Sele
         remaining.sourcePcm=subtract(source.sourcePcm,selected.sourcePcm);
         if(source.sourceRightPcm) remaining.sourceRightPcm=subtract(source.sourceRightPcm,selected.sourceRightPcm);
     }
-    selected.reference=std::move(keptRef);remaining.reference=std::move(leftRef);return move;
+    selected.reference=std::move(keptRef);remaining.reference=std::move(leftRef);
+    if(recording) {
+        auto args=strokeRegionValues(*move.region);
+        attachStrokeOperation(selected,StrokeOp::RegionKeep,args,{origin});
+        attachStrokeOperation(remaining,StrokeOp::RegionRemove,std::move(args),{origin});
+    }
+    return move;
 }
 SelectionClip copyRegionSelection(const Spectrogram& layer,std::shared_ptr<const SelectionRegion> region,ImportControl* control) {
     auto move=prepareRegionMove(layer,region,control);return {std::move(move.selected),region->lastSample()-region->firstSample(),std::move(region)};

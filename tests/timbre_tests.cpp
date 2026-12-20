@@ -2,7 +2,7 @@
 #include "BrushPreview.h"
 #include "CanvasSampling.h"
 #include "EditHistory.h"
-#include "ProjectIO.h"
+#include "GridProjectIO.h"
 #include "SpectralImport.h"
 #include "WaveOscillator.h"
 #include <chrono>
@@ -128,30 +128,30 @@ int main() {
 
     auto directory=std::filesystem::temp_directory_path()/("spectral-timbre-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directory(directory);auto path=directory/"color.ssk";std::string error;
-    check(saveProject(path,blended,error),"Saving colored project failed");
-    auto loaded=loadProject(path);
+    check(saveGridProject(path,blended,error),"Saving colored project failed");
+    auto loaded=loadGridProject(path);
     check(loaded.image && *loaded.image==blended && synthesize(*loaded.image)==synthesize(blended),"Colored project must retain its exact sound and blend");
     {std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);
      file.seekp(std::streamoff(72+blended.layerName.size()+blended.energy.size()*sizeof(float)));char invalidDensity[4]{0,0,char(128),63};file.write(invalidDensity,4);}
-    check(!loadProject(path).image,"Loading must reject a positive color density on a silent cell");
-    check(saveProject(path,blended,error),"Restoring the valid colored project failed");
+    check(!loadGridProject(path).image,"Loading must reject a positive color density on a silent cell");
+    check(saveGridProject(path,blended,error),"Restoring the valid colored project failed");
     auto invalid=blended;invalid.timbre[0]={1,0,0};
-    check(!saveProject(path,invalid,error) && loadProject(path).image.has_value(),"Invalid color data must not replace an existing project");
-    auto legacy=tone(blue);check(saveProject(path,legacy,error),"Saving legacy-compatible fixture failed");
+    check(!saveGridProject(path,invalid,error) && loadGridProject(path).image.has_value(),"Invalid color data must not replace an existing project");
+    auto legacy=tone(blue);check(saveGridProject(path,legacy,error),"Saving legacy-compatible fixture failed");
     {std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);file.seekp(8);char version[4]{1,0,0,0};file.write(version,4);}
-    loaded=loadProject(path);
+    loaded=loadGridProject(path);
     check(!loaded.image && !loaded.error.empty(),"Legacy projects must be rejected rather than played with the new pitch/sample layout");
 
     std::vector<float> pcm(22050);
     for(size_t i=0;i<pcm.size();++i) pcm[i]=float(.02*std::sin(2*std::numbers::pi*440*i/Spectrogram::sampleRate));
     auto imported=analyzeAudio(pcm);check(synthesize(imported)==pcm,"Untouched imported audio must remain exact");
     imported.stamp(80,265,383,397,10,0,1,false,0,397,0,2,red);
-    check(saveProject(path,imported,error),"Saving an import with colored additions failed");
-    loaded=loadProject(path);
+    check(saveGridProject(path,imported,error),"Saving an import with colored additions failed");
+    loaded=loadGridProject(path);
     check(loaded.image && synthesize(*loaded.image)==synthesize(imported),"Imported PCM and colored additions must survive project reload");
     imported.stamp(92,265,383,397,9,0,1,true,0,397,0,2,red);
     imported.truncateBefore(777);
-    check(saveProject(path,imported,error),"Fractional head trims across painted/erased imports must retain valid color densities");
+    check(saveGridProject(path,imported,error),"Fractional head trims across painted/erased imports must retain valid color densities");
     std::filesystem::remove(path);std::filesystem::remove(directory);
     std::cout<<"Timbre checks passed: RGB mapping, idempotent blending, amplitude, preview, erase, history, trims, harmonics, aliasing, project v3 and legacy rejection, and imports.\n";
 }
