@@ -3,8 +3,10 @@
 #include <vector>
 #include <cmath>
 #include <numbers>
+#include "AudioCompute.h"
 namespace drawdaw {
 inline void fft(std::vector<std::complex<float>>& bins,bool inverse=false) {
+    if(gpuFftBatch(bins,int(bins.size()),inverse)) return;
     int n=int(bins.size());
     for(unsigned i=1,j=0;i<unsigned(n);++i) {
         unsigned bit=unsigned(n)>>1;for(;j&bit;bit>>=1) j^=bit;j^=bit;

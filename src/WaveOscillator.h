@@ -36,6 +36,11 @@ class WaveOscillator {
         return std::lerp(table[i%size],table[(i+1)%size],position-i);
     }
 public:
+    std::vector<float> exportTables() const {
+        std::vector<float> result;result.reserve(levels*3*size);
+        for(const auto& level:tables) for(const auto& table:level) result.insert(result.end(),table.begin(),table.end());
+        return result;
+    }
     static const WaveOscillator& instance() {static const WaveOscillator bank;return bank;}
     static int levelFor(double frequency,double sampleRate=Spectrogram::sampleRate) {
         int level=0;

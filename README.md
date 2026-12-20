@@ -14,6 +14,7 @@ Development of this project is AI assisted.
 - `test_samples/` — audio fixtures used by tests.
 - `build.ps1` and `CMakeLists.txt` — Windows build helper and CMake project.
 - `docs/project-format.md` — the `.ssk` project file format.
+- [GPU audio processing](docs/gpu-audio.md) — backend selection, runtime requirements, coverage, and validation.
 
 ## Platform
 

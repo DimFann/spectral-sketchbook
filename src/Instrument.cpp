@@ -1,4 +1,5 @@
 #include "Instrument.h"
+#include "AudioCompute.h"
 #include "SpectralImport.h"
 #include "WaveOscillator.h"
 #include <numbers>
@@ -47,6 +48,11 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     double duration=sustained?held+tail:std::max(held,tail+(kind==InstrumentKind::Clap?2*settings.spread:0));
     if((start+duration)*rate>double(std::numeric_limits<int>::max()-4096)) return {};
     int offset=int(std::round(start*rate)),count=std::max(1,int(std::ceil(duration*rate)));
+    std::vector<float> accelerated;
+    if(gpuInstrument(path,settings,wave,seed,offset,count,accelerated)) {
+        if(std::none_of(accelerated.begin(),accelerated.end(),[](float v){return v!=0;})) return {};
+        return {offset,std::move(accelerated)};
+    }
     std::vector<float> voice(count);size_t segment=0;
     double phase=seed?double(seed)/4294967296.0:0,secondPhase=phase,filtered=0,noiseLow=0,noiseHigh=0;
     std::array<double,6> partialPhase{};
@@ -59,6 +65,7 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
         return value;
     };
     const auto& oscillator=WaveOscillator::instance();
+    // Keep AudioKernels.h's instrumentVoice in sync; gpu_audio_tests compares every preset.
     for(int i=0;i<count;++i) {
         double t=i/rate,position=start+std::min(t,held);
         while(segment+1<path.size() && path[segment+1].seconds<=position) ++segment;
@@ -178,7 +185,7 @@ bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,c
     int length=std::max(layer.lengthSamples,offset+count);
     left.resize(length);right.resize(length);
     float pan=wave.pan(),lg=pan>0?1-pan:1,rg=pan<0?1+pan:1;
-    for(int i=0;i<count;++i) {
+    if(!gpuAddVoice(left,right,voice,offset,pan)) for(int i=0;i<count;++i) {
         left[size_t(offset)+i]=std::clamp(left[size_t(offset)+i]+voice[i]*lg,-1.0f,1.0f);
         right[size_t(offset)+i]=std::clamp(right[size_t(offset)+i]+voice[i]*rg,-1.0f,1.0f);
     }

@@ -5,6 +5,7 @@ namespace drawdaw {
 // Keeps only the previous grid and mixed PCM, not a PCM buffer per pitch row.
 class SynthesisCache {
     int channel=0;
+    uint64_t backendRevision=0;
     std::optional<Spectrogram> previous;
     std::vector<float> audio;
     std::vector<float> retainedAudio;

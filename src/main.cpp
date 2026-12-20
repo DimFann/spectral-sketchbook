@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "AudioCompute.h"
 #include "EditHistory.h"
 #include "PitchViewport.h"
 #include "PenUiBridge.h"
@@ -723,10 +724,14 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     pointer.view.zoom=savedPreferences.pitchZoom;
     pointer.time.start=savedPreferences.timeStart;
     pointer.time.zoom=savedPreferences.timeZoom;
+    if(!smoke) discoverAudioBackends();
+    setAudioBackend(smoke?AudioBackend::CPU:AudioBackend(savedPreferences.audioBackend));
+    uint64_t observedBackendRevision=audioBackendRevision();
     Preferences observedPreferences=savedPreferences;PreferencesWriter preferencesWriter(preferencesPath);
     Uint64 preferencesChangedAt=0,lastSaveAttempt=0;
     auto capturePreferences=[&]() {
         Preferences next=observedPreferences;
+        next.audioBackend=int(audioBackend());
         next.pickerRotation=float(barrelPicker.rotation);next.pickerSnapNearest=barrelPicker.snapNearest;next.pickerFreeSpin=barrelPicker.freeSpin;
         next.colorVision=activeColorVision;next.drawBrush=drawBrush;next.eraserBrush=eraserBrush;next.eraseTool=eraseTool;
         next.selectTool=selectTool;next.lassoTool=lassoTool;next.showToolsPanel=showToolsPanel;next.toolHotkeys=toolHotkeys;
@@ -1167,6 +1172,9 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(!panPerformance) audio.requestRender(image);
     }
     while(running) {
+        if(observedBackendRevision!=audioBackendRevision()) {
+            observedBackendRevision=audioBackendRevision();audio.requestRender(image);
+        }
         if(smoke && frames==2) pointer.enableBackgroundPainting();
         pointer.pollPaint(image,audio);
         if(!pointer.paintBusy() && !floating.active() && pointer.selection.drag==TimeSelection::Drag::Move) syncSelection();
@@ -2653,6 +2661,28 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 ImGui::MenuItem("Import (unavailable in stroke projects)",nullptr,false,false);
                 ImGui::Separator();
                 if(ImGui::BeginMenu("Settings")) {
+                    if(ImGui::BeginMenu("Audio processing")) {
+                        auto compute=audioBackendStatus();
+                        for(auto backend:{AudioBackend::Automatic,AudioBackend::CPU,AudioBackend::CUDA,AudioBackend::HIP,AudioBackend::OpenCL}) {
+                            bool available=backend==AudioBackend::Automatic||backend==AudioBackend::CPU;
+                            for(const auto& device:compute.devices) if(device.backend==backend) available=device.available;
+                            if(ImGui::MenuItem(audioBackendName(backend),nullptr,audioBackend()==backend,available)) {
+                                pointer.finish(audio,image);setAudioBackend(backend);
+                            }
+                        }
+                        ImGui::Separator();
+                        if(compute.discovering) ImGui::TextDisabled("Checking GPU support...");
+                        ImGui::Text("Active: %s",audioBackendName(compute.resolved));
+                        for(const auto& device:compute.devices) {
+                            if(device.available) ImGui::TextDisabled("%s: %s",audioBackendName(device.backend),device.name.c_str());
+                            else {ImGui::TextDisabled("%s unavailable",audioBackendName(device.backend));if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",device.detail.c_str());}
+                        }
+                        ImGui::TextDisabled("Automatic uses CPU for small jobs.");
+                        ImGui::TextDisabled("Playback and sequential voice synthesis stay on CPU in Automatic.");
+                        if(!compute.error.empty()) ImGui::TextWrapped("CPU fallback: %s",compute.error.c_str());
+                        ImGui::EndMenu();
+                    }
+                    ImGui::Separator();
                     int steps=pointer.history.limit();bool changed=false;
                     ImGui::TextUnformatted("Undo steps");ImGui::SetNextItemWidth(190);
                     changed|=ImGui::SliderInt("##undo-slider",&steps,EditHistory::minimumLimit,EditHistory::maximumLimit,"%d",ImGuiSliderFlags_AlwaysClamp);

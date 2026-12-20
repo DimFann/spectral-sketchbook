@@ -17,6 +17,8 @@ std::shared_ptr<SpectralReference> emptyReference(const Spectrogram& source) {
 // Notes transpose by musical ratio; Spectrum translates by native FFT-bin Hz.
 std::vector<float> transpose(const std::vector<float>& pcm,int shift,bool spectral,ImportControl* control) {
     if(!shift) return pcm;
+    std::vector<float> accelerated;
+    if(gpuTranspose(pcm,shift,spectral,accelerated,control)) return accelerated;
     constexpr int n=4096,hop=256;constexpr double tau=2*std::numbers::pi;
     double ratio=spectral?1:std::exp2(double(shift)/48),offset=spectral?shift*Spectrogram::spectrumBinHz:0;
     std::vector<float> out(pcm.size()),norm(pcm.size()),window(n);

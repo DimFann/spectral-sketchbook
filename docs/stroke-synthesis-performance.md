@@ -115,3 +115,45 @@ The panned sine live-update sequence fell from 3,137 ms total / 394 ms worst upd
 Spectrum DSP is unchanged. System load varied during measurement: an additional paired linear control run measured the old release at 230 ms centered / 486 ms panned and the integrated build at 246 ms / 531 ms. These timing differences should not be read as a Spectrum optimization; no algorithmic speedup is claimed for that path. Both paired runs were slower than the earlier investigation on the same machine. Full raw ranges are retained in `linear-control.csv` and `linear-integrated.csv`.
 
 The main integration measurements are in `build/diagnostics/stroke-timing-integrated.csv` and `stroke-timing-integration-summary.json`. Re-run the benchmark with the `linear` argument to isolate Spectrum. The bottom-left RAM readout samples the current process on a separate worker once a second and is not part of benchmark CPU timing.
+
+## GPU backends (December 2026)
+
+The optional backends and their limitations are described in [GPU audio processing](gpu-audio.md).
+The same five-second 1–2 kHz workload was run three times per backend on a Ryzen
+7 5700X3D and RTX 5080 (driver 610.88, CUDA Toolkit 13.4). Medians below include
+host preparation, GPU transfers and completion. Centered cases render one channel;
+panned cases render both. Discovery/compiler startup and rasterization are excluded.
+The CPU selection retains the existing renderer.
+
+| Cold audio render | CPU (ms) | CUDA (ms) | OpenCL (ms) |
+| --- | ---: | ---: | ---: |
+| Notes sine, center | 81.168 | 8.749 | 9.071 |
+| Notes sine, pan | 167.845 | 18.004 | 20.510 |
+| Notes saw, center | 473.068 | 9.967 | 13.077 |
+| Notes square, center | 450.942 | 9.901 | 10.845 |
+| Notes triangle, center | 439.825 | 9.794 | 14.091 |
+| Notes blend, center | 651.015 | 11.189 | 16.356 |
+| Notes saw, pan | 1090.037 | 17.593 | 24.946 |
+| Notes square, pan | 1082.835 | 18.987 | 49.286 |
+| Notes triangle, pan | 1096.421 | 20.688 | 46.858 |
+| Notes blend, pan | 1441.377 | 17.529 | 29.596 |
+| Notes sine, random phase | 742.839 | 19.620 | 23.048 |
+| Spectrum, center | 161.442 | 104.284 | 119.996 |
+| Spectrum, pan | 334.148 | 207.300 | 258.183 |
+
+The gains are strongest for parallel Notes oscillators. Spectrum still prepares
+complex-bin envelopes on CPU, which limits its speedup. Small patches can spend
+more time preparing/transferring buffers than computing them. Some retained-audio
+paths regress with explicit GPU selection: in this run, reopened retained Spectrum
+audio rendered in roughly 124 ms on CPU and 235 ms on CUDA. These results do not
+justify promising uniform acceleration. Automatic keeps small jobs and sequential
+instrument voices on CPU; users can select CPU for workloads that favor it.
+
+All three benchmark runs completed successfully, including the dense reference
+probes, incremental/retained edits, and stroke-project reconstruction. Maximum
+Notes differences in the five-second probes were below 0.000003. The separate
+GPU suite requires dispatch counters to advance and checks both CUDA and OpenCL
+against CPU across all DSP paths and all 15 instruments. Cross-backend output is
+numerically close, not required to be bit-identical. HIP still needs validation
+on AMD hardware. Raw session output is under `build/diagnostics/gpu-bench-*.csv`
+and `.log` (local build artifacts).

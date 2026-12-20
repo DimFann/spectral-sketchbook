@@ -332,6 +332,7 @@ void finishRange(const Spectrogram& image,std::vector<float>& out,int first,bool
 // Magnitude painting uses exact, evenly spaced FFT bins, with no oscillator
 // overtones. Global bin phases and overlap-add keep stationary bands stationary.
 void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control,int channel,bool finalize=true) {
+    if(gpuSpectrum(image,out,first,imported,control,channel,finalize)) return;
     constexpr int n=Spectrogram::spectrumSize,hop=256;
     int end=first+int(out.size());
     std::vector<float> window(n);
@@ -374,6 +375,7 @@ void renderSpectrum(const Spectrogram& image,std::vector<float>& out,int first,b
 }
 namespace {
 void renderTones(const Spectrogram& image,std::vector<float>& out,int first,bool imported,ImportControl* control,int channel,bool finalize=true) {
+    if(!image.spectralMode && gpuNotes(image,out,first,imported,control,channel,finalize)) return;
     if(image.spectralMode) {renderSpectrum(image,out,first,imported,control,channel,finalize);return;}
     const int count=image.lengthSamples,end=first+int(out.size());
     const int firstColumn=std::max(0,int(float(first)*Spectrogram::columnsPerSecond/Spectrogram::sampleRate)-1);
@@ -485,6 +487,14 @@ std::vector<float> synthesizeLayer(const Spectrogram& image,ImportControl* contr
 std::vector<float> synthesize(const Spectrogram& image,ImportControl* control,int channel) {
     auto out=synthesizeLayer(image,control,channel);
     if(image.layers.empty() && image.layerGain==1 && !image.muted) return out;
+    if(audioBackend()!=AudioBackend::CPU) {
+        std::vector<std::vector<float>> buffers;buffers.push_back(out);
+        std::vector<float> gains{image.muted?0:image.layerGain};
+        for(const auto& layer:image.layers) {if(control) control->checkpoint();if(layer.muted||layer.layerGain==0) continue;buffers.push_back(synthesizeLayer(layer,control,channel));gains.push_back(layer.layerGain);}
+        std::vector<AudioMixInput> inputs;for(size_t i=0;i<buffers.size();++i) inputs.push_back({buffers[i],gains[i]});
+        if(gpuMix(inputs,image.mixedLength(),out,control)) return out;
+        out.assign(image.mixedLength(),0);for(size_t l=0;l<buffers.size();++l) for(size_t i=0;i<buffers[l].size();++i) out[i]+=buffers[l][i]*gains[l];for(auto& v:out) v=std::clamp(v,-1.0f,1.0f);return out;
+    }
     out.resize(image.mixedLength(),0);
     for(auto& value:out) value=image.muted?0:value*image.layerGain;
     for(const auto& layer:image.layers) {
@@ -497,6 +507,7 @@ std::vector<float> synthesize(const Spectrogram& image,ImportControl* control,in
     return out;
 }
 std::vector<float> SynthesisCache::renderLayer(const Spectrogram& image,ImportControl* control) {
+    auto revision=audioBackendRevision();if(backendRevision!=revision) {previous.reset();backendRevision=revision;}
     work={};
     const bool imported=image.sourcePcm && image.reference;
     auto remember=[&] {previous=image;previous->layers.clear();};
@@ -621,15 +632,30 @@ std::vector<float> SynthesisCache::render(const Spectrogram& image,ImportControl
         if(control) {control->checkpoint();control->report(1);control->phase=ImportPhase::Complete;}
         return out;
     }
+    if(audioBackendStatus().resolved==AudioBackend::CPU) {
+        out.resize(image.mixedLength(),0);for(auto& value:out) value=image.muted?0:value*image.layerGain;
+        for(size_t l=0;l<image.layers.size();++l) {
+            if(!layerCaches[l]) layerCaches[l]=std::make_unique<SynthesisCache>(channel);
+            const auto& layer=image.layers[l];auto samples=layerCaches[l]->renderLayer(layer,control);
+            total.toneSamples+=layerCaches[l]->work.toneSamples;total.retainedSamples+=layerCaches[l]->work.retainedSamples;
+            if(!layer.muted) for(size_t i=0;i<samples.size();++i) out[i]+=samples[i]*layer.layerGain;
+        }
+        for(auto& value:out) value=std::clamp(value,-1.0f,1.0f);
+        if(control) {control->checkpoint();control->report(1);control->phase=ImportPhase::Complete;}
+        work=total;return out;
+    }
     out.resize(image.mixedLength(),0);
-    for(auto& value:out) value=image.muted?0:value*image.layerGain;
+    std::vector<std::vector<float>> buffers;buffers.push_back(std::move(out));std::vector<float> gains{image.muted?0:image.layerGain};
     for(size_t l=0;l<image.layers.size();++l) {
         if(!layerCaches[l]) layerCaches[l]=std::make_unique<SynthesisCache>(channel);
         const auto& layer=image.layers[l];auto samples=layerCaches[l]->renderLayer(layer,control);
         total.toneSamples+=layerCaches[l]->work.toneSamples;total.retainedSamples+=layerCaches[l]->work.retainedSamples;
-        if(!layer.muted) for(size_t i=0;i<samples.size();++i) out[i]+=samples[i]*layer.layerGain;
+        buffers.push_back(std::move(samples));gains.push_back(layer.muted?0:layer.layerGain);
     }
-    for(auto& value:out) value=std::clamp(value,-1.0f,1.0f);
+    std::vector<AudioMixInput> inputs;for(size_t i=0;i<buffers.size();++i) inputs.push_back({buffers[i],gains[i]});
+    if(!gpuMix(inputs,image.mixedLength(),out,control)) {
+        out.assign(image.mixedLength(),0);for(size_t l=0;l<buffers.size();++l) for(size_t i=0;i<buffers[l].size();++i) out[i]+=buffers[l][i]*gains[l];for(auto& v:out) v=std::clamp(v,-1.0f,1.0f);
+    }
     if(control) {control->checkpoint();control->report(1);control->phase=ImportPhase::Complete;}
     work=total;return out;
 }

@@ -13,6 +13,7 @@ int main() {
     auto path=directory/std::filesystem::path(u8"preferences-\u00e9.ini");
     check(Preferences::load(path)==Preferences{},"Missing preferences must use defaults");
     Preferences prefs;prefs.suppressConversionWarning=true;prefs.showSpectrogram=true;prefs.drawBrush.randomPhase=true;
+    prefs.audioBackend=3;
     check(prefs.toolHotkeys==defaultToolHotkeys && prefs.showToolsPanel && !prefs.selectTool,"Tools must start visible with default bindings and brush selected");
     prefs.toolHotkeys={ToolHotkey{'q',2},{'d',0},{'r',4},{'i',0},{'s',0}};
     prefs.selectTool=false;prefs.lassoTool=true;prefs.showToolsPanel=false;

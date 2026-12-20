@@ -29,6 +29,7 @@ struct Brush {
     bool operator==(const Brush&) const = default;
 };
 struct Preferences {
+    int audioBackend=0; // Automatic; machine preference, never project data.
     ColorVision colorVision=ColorVision::Off;
     bool pickerSnapNearest=true,pickerFreeSpin=false;
     float pickerRotation=0;

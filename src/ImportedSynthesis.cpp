@@ -28,6 +28,7 @@ std::vector<float> renderImportedSource(const Spectrogram& image,bool filtered,I
         }
         if(!retained) return output;
     }
+    if(gpuFilter(image,filtered,channel,first,last,output,control)) return output;
     const auto sourceEnd=std::min<long long>(image.sourceEnd,static_cast<long long>(image.sourcePcm->size()));
     auto source=[&](int i) {
         long long sourceIndex=static_cast<long long>(image.sourceOffset)+i;

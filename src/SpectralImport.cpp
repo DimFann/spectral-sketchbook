@@ -1,4 +1,5 @@
 #include "SpectralImport.h"
+#include "Fft.h"
 #include <complex>
 #include <cmath>
 #include <numbers>
@@ -30,8 +31,9 @@ Spectrogram analyzeMagnitudeImpl(std::span<const float> pcm,ImportControl* contr
     std::vector<std::complex<float>> bins(n);
     std::vector<float> window(n);
     for(int i=0;i<n;++i) window[i]=.5f-.5f*std::cos(2*std::numbers::pi_v<float>*i/(n-1));
+    std::vector<int> columns;
     for(int x=0;x<image.width;++x) {
-        if(control) {control->checkpoint();control->report(.25f+.60f*float(x)/image.width);}
+        if(control) control->checkpoint();
         int center=int(float(x)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate);
         if(previous && x<previous->width) {
             size_t first=size_t(std::max(0,center-n/2))/block;
@@ -43,22 +45,15 @@ Spectrogram analyzeMagnitudeImpl(std::span<const float> pcm,ImportControl* contr
                 continue;
             }
         }
-        if(transformed) ++*transformed;
+        columns.push_back(x);
+    }
+    if(transformed) *transformed=columns.size();
+    if(gpuAnalyze(pcm,image,columns,control)) return image;
+    for(int x:columns) {
+        if(control) {control->checkpoint();control->report(.25f+.60f*float(x)/image.width);}
+        int center=int(float(x)/Spectrogram::columnsPerSecond*Spectrogram::sampleRate);
         for(int i=0;i<n;++i) {int s=center+i-n/2;bins[i]=(s>=0 && s<int(pcm.size())?pcm[s]:0.0f)*window[i];}
-        for(unsigned i=1,j=0;i<n;++i) {
-            unsigned bit=n>>1;for(;j&bit;bit>>=1) j^=bit;j^=bit;
-            if(i<j) std::swap(bins[i],bins[j]);
-        }
-        for(int length=2;length<=n;length*=2) {
-            auto step=std::polar(1.0f,-2*std::numbers::pi_v<float>/length);
-            for(int offset=0;offset<n;offset+=length) {
-                std::complex<float> phase=1;
-                for(int i=0;i<length/2;++i) {
-                    auto a=bins[offset+i],b=bins[offset+i+length/2]*phase;
-                    bins[offset+i]=a+b;bins[offset+i+length/2]=a-b;phase*=step;
-                }
-            }
-        }
+        fft(bins);
         for(int bin=1;bin<=n/2;++bin) {
             float hz=float(bin)*Spectrogram::sampleRate/n;if(hz<Spectrogram::minFrequency || hz>Spectrogram::maxFrequency) continue;
             float amp=std::abs(bins[bin])*(4.0f/n)/.035f;

@@ -53,6 +53,7 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         auto key=trim(std::string_view(line).substr(0,split));
         auto value=trim(std::string_view(line).substr(split+1));
         if(key=="draw.radius") number(value,p.drawBrush.radius,.5f,512);
+        else if(key=="audio.backend") integer(value,p.audioBackend,0,4);
         else if(key=="picker.snap_nearest") boolean(value,p.pickerSnapNearest);
         else if(key=="picker.free_spin") boolean(value,p.pickerFreeSpin);
         else if(key=="picker.rotation") number(value,p.pickerRotation,0,8);
@@ -140,6 +141,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
     out.imbue(std::locale::classic());out<<std::setprecision(std::numeric_limits<float>::max_digits10);
     out<<"# Spectral Sketchbook preferences. Canvas/audio data is not stored here.\nversion=1\n"
        <<"draw.radius="<<drawBrush.radius<<'\n'
+       <<"audio.backend="<<audioBackend<<'\n'
        <<"picker.snap_nearest="<<pickerSnapNearest<<'\n'
        <<"picker.free_spin="<<pickerFreeSpin<<'\n'
        <<"picker.rotation="<<pickerRotation<<'\n'

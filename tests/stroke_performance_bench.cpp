@@ -1,4 +1,5 @@
 #include "Spectrogram.h"
+#include "AudioCompute.h"
 #include "SynthesisCache.h"
 #include "StrokeWorker.h"
 #include "ProjectIO.h"
@@ -134,6 +135,12 @@ void scenario(const std::string& name,bool linear,WaveMix wave,int repetitions,b
 }
 }
 int main(int argc,char** argv) {
+    if(argc>3) {
+        auto name=std::string(argv[3]);AudioBackend backend=name=="cuda"?AudioBackend::CUDA:name=="opencl"?AudioBackend::OpenCL:name=="hip"?AudioBackend::HIP:name=="auto"?AudioBackend::Automatic:AudioBackend::CPU;
+        setAudioBackend(backend);if(!waitForAudioBackend(60000)) return 3;
+        auto status=audioBackendStatus();std::cerr<<"Backend: "<<audioBackendName(status.resolved)<<'\n';
+        if(backend!=AudioBackend::CPU&&status.resolved==AudioBackend::CPU) return 3;
+    }
     int repetitions=argc>1?std::max(1,std::atoi(argv[1])):3;
     bool focus=argc>2 && std::string(argv[2])=="focus";
     bool probe=argc>2 && std::string(argv[2])=="probe";
