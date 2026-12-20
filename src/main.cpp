@@ -30,6 +30,7 @@
 #include "LayerIcons.h"
 #include "ProjectIO.h"
 #include "SampleDump.h"
+#include "BackgroundActivity.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
@@ -777,6 +778,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     if(!running) {SDL_Log("Could not create embedded layer icon textures: %s",SDL_GetError());result=1;}
     SDL_Process* encoder=nullptr;
     FilePicker picker;std::future<ImportResult> importJob;
+    BackgroundActivity backgroundActivity;
     std::future<SampleDumpResult> sampleDumpJob;
     std::shared_ptr<ImportControl> sampleDumpControl;
     std::filesystem::path sampleDumpPath;
@@ -850,6 +852,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(deleteFloating) {pointer.selection.release();pointer.selection.droppedAt.reset();}
         pointer.finish(audio,image);pointer.down=false;pointer.canvasContact=false;pointer.contactBlocked=true;
         selectionControl=std::make_shared<ImportControl>();status="Working on selection...";
+        backgroundActivity.started(BackgroundActivity::Selection);
         selectionJob=std::async(std::launch::async,[document=image,action,range,region,first,last,deleting=std::move(deleting),control=selectionControl]() mutable {
             SelectionResult result;result.deletedFloat=deleting.active();result.selection=range;result.selection.drag=TimeSelection::Drag::None;result.selection.droppedAt.reset();
             try {
@@ -897,6 +900,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         status="Converting drawing mode...";
         // Document writes are blocked until this worker completes. Copy the
         // isolated layer on the worker too, so large snapshots don't stall UI.
+        backgroundActivity.started(BackgroundActivity::Mode);
         conversionJob=std::async(std::launch::async,[source=&image.layer(index),mode,control=conversionControl] {
             try {
                 control->checkpoint();Spectrogram converted=*source;converted.layers.clear();
@@ -934,6 +938,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         resumeAfterImport=audio.playing;if(resumeAfterImport) audio.toggle();
         importControl=std::make_shared<ImportControl>();importName=path;importIsProject=project;
         // Copy the path now: SDL owns drop.data only for the current event.
+        backgroundActivity.started(BackgroundActivity::Open);
         importJob=std::async(std::launch::async,project?openProjectAudio:importAudio,std::string(path),importControl);return true;
     };
     auto dirty=[&] {return !image.sameSnapshot(savedImage);};
@@ -944,6 +949,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         if(saveJob.valid()) {status="Saving project...";return;}
         if(!path.has_extension()) path+=".ssk";
         status="Saving strokes...";
+        backgroundActivity.started(BackgroundActivity::Save);
         saveJob=std::async(std::launch::async,[path=std::move(path),snapshot=image]() mutable {
             SaveResult result;result.path=std::move(path);result.snapshot=std::move(snapshot);
             result.success=saveProject(result.path,result.snapshot,result.error);return result;
@@ -990,6 +996,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         std::string sampleRate=std::to_string(Spectrogram::sampleRate);
         const char* args[]={"ffmpeg","-nostdin","-y","-loglevel","error","-i",input.c_str(),"-ar",sampleRate.c_str(),"-codec:a","libmp3lame","-b:a","320k",destination.c_str(),nullptr};
         encoder=SDL_CreateProcess(args,false);
+        if(encoder) backgroundActivity.started(BackgroundActivity::Export);
         status=encoder?"Encoding MP3 at 320 kbps...":"MP3 export needs FFmpeg on PATH.";
         if(!encoder) {std::error_code ec;std::filesystem::remove(encoderTemp,ec);encoderTemp.clear();}
     };
@@ -1001,6 +1008,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         SampleDumpContext context{fileText(projectFile),status,!image.sameSnapshot(savedImage),floating.active(),audio.documentRevision(),audio.renderedCount(),audio.samples()};
         auto snapshot=deferredShared<const Spectrogram>(image);
         sampleDumpPath=path;sampleDumpControl=std::make_shared<ImportControl>();status="Dumping sample values...";
+        backgroundActivity.started(BackgroundActivity::Dump);
         sampleDumpJob=std::async(std::launch::async,[path,snapshot=std::move(snapshot),context=std::move(context),control=sampleDumpControl] {
             return dumpSampleValues(path,*snapshot,context,control.get());
         });
@@ -3129,7 +3137,6 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             pointer.time.start=std::clamp((ImGui::GetIO().MousePos.x-overview.min.x)/w*sampleDuration+viewGrabOffset,TimeViewport::minStart,TimeViewport::maxStart);
         if(ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         auto* overviewDraw=ImGui::GetWindowDrawList();
-        if(showSpectrogram && spectrum.updating) overviewDraw->AddText({origin.x+8,overview.min.y+9},muted,"Updating...");
         Rect overviewFrame{{overview.min.x-3,overview.min.y},{overview.max.x+3,overview.max.y+1}};
         overviewDraw->AddRectFilled(overviewFrame.min,overviewFrame.max,IM_COL32(9,15,24,255));
         float visibleStart=overview.min.x+w*std::clamp(pointer.time.start/sampleDuration,0.0f,1.0f);
@@ -3359,6 +3366,14 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         }
         if(view.bottom<.01f) dl->AddText({origin.x+8,canvas.max.y-14},ink,"1 Hz");
         dl->PopClipRect();
+        // Stable positions above the scale; activity is read without waiting
+        // for workers. Brief jobs stay visible long enough to register.
+        backgroundActivity.draw({origin.x+4,origin.y+2},BackgroundActivity::Statuses{{
+            {pointer.paintBusy(),pointer.paintRevision},{audio.rendering.load(),audio.requestedCount()},
+            canvasWorker.activityStatus(),spectrumCanvasWorker.activityStatus(),{spectrum.updating,spectrum.revision},
+            panOverlayWorker.activityStatus(),{selectionJob.valid(),0},{conversionJob.valid(),0},
+            {importJob.valid(),0},{saveJob.valid(),0},{sampleDumpJob.valid(),0},{encoder!=nullptr,0},
+            preferencesWriter.activityStatus(),DeferredCleanup::instance().activityStatus()}});
         if(canvasInteractive && overCanvas && cursorY>=canvas.min.y && cursorY<=canvas.max.y && pointer.x>=origin.x && pointer.x<=canvas.max.x && !overPanel({pointer.x,pointer.y})) {
             dl->PushClipRect({origin.x+3,canvas.min.y},{scaleDivider,canvas.max.y},true);
             dl->AddTriangleFilled({scaleDivider-1,cursorY},{scaleDivider-7,cursorY-3},{scaleDivider-7,cursorY+3},ink);

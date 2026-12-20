@@ -85,6 +85,15 @@ int main() {
     check(overlay.request(frame,{0,0,400,400,0,0,1,1},.2,false),"A clean-base overlay update must be queueable");
     until([&]{return overlay.snapshot()->serial!=mesh->serial;});
     check(overlay.snapshot()->quads.empty(),"The clean base must never inherit a preview's cached chevrons");
+    until([&]{return !overlay.activityStatus().busy;});
+    auto quietRevision=overlay.activityStatus().revision;auto quietSerial=overlay.snapshot()->serial;
+    check(overlay.request(frame,{0,0,400,400,0,0,1,1},.3,false),"Idle animation must keep refreshing its mesh");
+    until([&]{return overlay.snapshot()->serial!=quietSerial && !overlay.activityStatus().busy;});
+    if(overlay.snapshot()->milliseconds<7) check(overlay.activityStatus().revision==quietRevision,"Fast animation-only refreshes must not blink the pan activity dot");
+    quietRevision=overlay.activityStatus().revision;quietSerial=overlay.snapshot()->serial;
+    overlay.request(frame,{1,0,401,400,0,0,1,1},.4,false);
+    until([&]{return overlay.snapshot()->serial!=quietSerial && !overlay.activityStatus().busy;});
+    check(overlay.activityStatus().revision>quietRevision,"A view change must still report a pan rebuild");
     auto transitions=std::make_shared<CanvasWorker::Frame>();transitions->serial=99;
     transitions->panField.resize(size_t(Spectrogram::columns)*Spectrogram::rows);
     for(int y=0;y<Spectrogram::rows;++y) for(int x=0;x<Spectrogram::columns;++x) {

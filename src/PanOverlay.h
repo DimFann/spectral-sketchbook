@@ -57,6 +57,7 @@ struct PanOverlay {
     };
     struct Mapping {
         float left,top,right,bottom,u0,v0,u1,v1;
+        bool operator==(const Mapping&) const=default;
         Point uv(Point p) const {return {std::lerp(u0,u1,(p.x-left)/(right-left)),std::lerp(v0,v1,(p.y-top)/(bottom-top))};}
     };
     static int bin(int8_t direction) {return std::clamp(int(std::round(float(direction)*8/127))+8,0,16);}

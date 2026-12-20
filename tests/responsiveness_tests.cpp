@@ -15,6 +15,19 @@ template<class Predicate> void until(Predicate ready,const char* message) {
     check(ready(),message);
 }
 int main() {
+    {
+        RoutineActivity housekeeping;
+        housekeeping.queued();check(!housekeeping.status().busy,"A tiny cleanup queue must stay quiet");
+        {RoutineActivity::Completion completed(housekeeping);}
+        for(int i=0;i<16;++i) housekeeping.queued();
+        check(housekeeping.status().busy,"A cleanup backlog must remain visible");
+        for(int i=0;i<16;++i) {RoutineActivity::Completion completed(housekeeping);}
+        check(!housekeeping.status().busy,"Drained cleanup must return to idle");
+        auto revision=housekeeping.status().revision;housekeeping.queued();
+        {RoutineActivity::Completion completed(housekeeping);std::this_thread::sleep_for(std::chrono::milliseconds(12));
+         check(housekeeping.status().busy,"A slow cleanup job must remain visible");}
+        check(!housekeeping.status().busy && housekeeping.status().revision>revision,"A completed slow cleanup must remain observable between UI frames");
+    }
     // A late/mismatched worker frame must never hide the current live footprint.
     CanvasWorker::Frame late;late.view={0,2,0,float(Spectrogram::rows-1),400,false,false};
     late.cursor.visible=true;late.cursor.x=20;late.cursor.y=30;late.cursor.brush.radius=14;
@@ -94,8 +107,12 @@ int main() {
         CanvasWorker canvas;CanvasWorker::View view{0,2,spectrum?0.0f:233.0f,spectrum?float(999.0/23999*(Spectrogram::rows-1)):466.0f,300,spectrum,false};CanvasWorker::Cursor cursor;
         canvas.request(result,view,cursor,1);
         until([&] {auto frame=canvas.snapshot();return frame && frame->revision==1;},"Canvas worker did not publish");
+        until([&] {return !canvas.activityStatus().busy;},"Canvas activity must finish after publication");
+        auto activityRevision=canvas.activityStatus().revision;
+        check(activityRevision>0,"Completed canvas jobs must remain observable between UI frames");
         auto firstFrame=canvas.snapshot();canvas.request(result,view,cursor,1);
         check(canvas.snapshot()==firstFrame,"Unchanged canvas requests must reuse the published pixels");
+        check(canvas.activityStatus().revision==activityRevision && !canvas.activityStatus().busy,"Unchanged canvas requests must not report background work");
         auto changed=result;changed.stamp(50,y,400,height,5,0,1,true,0,top,0,2);
         canvas.request(changed,view,cursor,2);canvas.request(result,view,cursor,3);
         until([&] {auto frame=canvas.snapshot();return frame && frame->revision==3;},"Latest coalesced canvas state did not publish");
@@ -160,7 +177,9 @@ int main() {
     }
     auto path=std::filesystem::temp_directory_path()/("sketchbook-preference-worker-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".ini");
     Preferences latest;latest.drawBrush.radius=63;
-    {PreferencesWriter writer(path);writer.submit(Preferences{});writer.submit(latest);}
+    {PreferencesWriter writer(path);writer.submit(Preferences{});writer.submit(latest);
+     until([&] {return !writer.activityStatus().busy;},"Preference activity must finish after coalesced saves");
+     check(writer.activityStatus().revision>0,"Fast preference saves must remain observable between UI frames");}
     check(Preferences::load(path)==latest,"Preference shutdown must finish the latest queued save");std::filesystem::remove(path);
     std::cout<<"Responsiveness checks passed: isolated pages, sparse growth, ordered strokes, canvas coalescing and background preference persistence.\n";
 }

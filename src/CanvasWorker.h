@@ -4,6 +4,7 @@
 #include "LassoEdit.h"
 #include "SpectralImport.h"
 #include "SynthesisCache.h"
+#include "WorkActivity.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -39,6 +40,7 @@ private:
     struct Job {Spectrogram image;View view;Cursor cursor;unsigned revision=0;bool force=false;std::optional<std::pair<double,double>> damage;Move move;};
     std::mutex mutex;std::condition_variable wake;std::shared_ptr<Job> pending;
     std::atomic<std::shared_ptr<const Frame>> ready;
+    WorkActivity activity;
     bool stopping=false;ImportControl control;std::thread worker;
     std::optional<View> lastView;Cursor lastCursor;Move lastMove;unsigned lastRevision=~0u;
 public:
@@ -51,6 +53,7 @@ public:
         for(;;) {
             std::unique_lock lock(mutex);wake.wait(lock,[&]{return stopping || bool(pending);});if(stopping) return;
             auto work=std::move(pending);lock.unlock();auto& job=*work;
+            WorkActivity::Completion completed(activity);
             auto began=std::chrono::steady_clock::now();
             auto& v=job.view;auto& c=job.cursor;
             bool moveChanged=renderedMove!=job.move;
@@ -112,8 +115,9 @@ public:
         auto job=deferredShared<Job>(Job{image,view,cursor,revision,force,damage?std::optional(*damage):std::nullopt,move});
         // Coalesced edits may cover different bands; conservatively refresh the
         // base when replacing a request so no skipped band becomes stale.
-        {std::lock_guard lock(mutex);if(pending) job->damage.reset();pending.swap(job);}wake.notify_one();
+        {std::lock_guard lock(mutex);if(pending) job->damage.reset();else activity.queued();pending.swap(job);}wake.notify_one();
     }
     std::shared_ptr<const Frame> snapshot() const {return ready.load();}
+    WorkStatus activityStatus() const {return activity.status();}
 };
 }
