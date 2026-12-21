@@ -1,5 +1,7 @@
 # Studio Grand midrange comparison
 
+See the [next evaluation](c3-evaluation-v4.md) for signed spectrogram differences and the revised bass response.
+
 [Listen and switch takes](../test_samples/c3-midrange.html) | [Revised WAV](../test_samples/yamaca-c3-studio-grand-v3.wav) | [Editable project](../test_samples/yamaca-c3-studio-grand-v3.ssk) | [Previous report](c3-evaluation-v2.md)
 
 Choose **Midrange** and switch between 1 (recording), 2 (previous Studio Grand) and 3 (revised Studio Grand). Listen for the sustained lower notes behind the repeated high strikes. The three clips play at their original levels. The 51 strokes, preset controls, centered pan, strength and ten-second trim are unchanged. The 8,164-byte project replays both stereo channels exactly from the strokes. It requires the updated app.

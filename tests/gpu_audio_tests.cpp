@@ -32,6 +32,8 @@ int main(int argc,char** argv) {
         for(int preset=0;preset<instrumentCount;++preset) {
             auto settings=InstrumentSettings::defaults(preset);settings.drive=.3f;
             std::vector<InstrumentPoint> path{{.01,220,.7f},{.07,440,1},{.12,550,.5f}};auto wave=instrumentDefaultWave(preset);
+            if(preset==int(InstrumentKind::Grand))
+                path={{.01,49,.7f},{.07,60,1},{.12,98,.5f}};
             if(preset==int(InstrumentKind::CoupledGrand)) {
                 path={{.01,1700,.7f},{.07,1800,1},{.12,1900,.5f}};
                 settings.click=.3f;

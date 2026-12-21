@@ -105,9 +105,33 @@ int main() {
         };
         auto old=play(InstrumentKind::BridgeGrand),now=play(InstrumentKind::Grand);
         auto previous=play(InstrumentKind::CoupledGrand);
-        check(now.samples==previous.samples && now.side==previous.side,"Midrange response changed high notes");
+        auto unison=play(InstrumentKind::UnisonGrand);
+        check(unison.samples==previous.samples && unison.side==previous.side,"Midrange response changed high notes");
+        check(std::abs(ringing(now)/ringing(unison)-1)<.05,"Hammer changed treble release energy");
         check(now.samples.size()>old.samples.size() && now.samples.back()==0,"Treble release duration");
         check(ringing(now)>3*ringing(old),"Treble tail faded too quickly");
+    }
+    {
+        // A low, softly struck string should continue to drive the board
+        // well above its fundamental after the hammer has fallen away.
+        InstrumentPoint bass[]={{0,49,.25f},{1,49,.25f}};
+        auto upperBody=[&](InstrumentKind kind) {
+            int id=int(kind);
+            auto voice=renderInstrumentVoice(bass,InstrumentSettings::defaults(id),instrumentDefaultWave(id));
+            double energy=0;
+            for(int hz=450;hz<=1050;hz+=5) {
+                double re=0,im=0;
+                for(int i=0;i<9600;++i) {
+                    double angle=6.283185307179586*i/48000;
+                    double v=voice.samples.at(12000+i)*(.5-.5*std::cos(5*angle));
+                    re+=v*std::cos(hz*angle);im+=v*std::sin(hz*angle);
+                }
+                energy+=re*re+im*im;
+            }
+            return energy;
+        };
+        check(upperBody(InstrumentKind::Grand)>2*upperBody(InstrumentKind::UnisonGrand),
+              "Bass lost sustained upper partials");
     }
     std::set<std::string> names;
     std::vector<std::vector<float>> rendered;

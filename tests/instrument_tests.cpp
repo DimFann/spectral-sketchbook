@@ -122,7 +122,7 @@ int main() {
     };
     for(int id=0;id<instrumentCount;++id) {
         auto kind=InstrumentKind(id);
-        if(instrumentInfo(id).sustained && kind!=InstrumentKind::Piano && kind!=InstrumentKind::RoomGrand && kind!=InstrumentKind::BridgeGrand && kind!=InstrumentKind::CoupledGrand && kind!=InstrumentKind::DryGrand && kind!=InstrumentKind::Grand && kind!=InstrumentKind::Picked) {
+        if(instrumentInfo(id).sustained && kind!=InstrumentKind::Piano && kind!=InstrumentKind::RoomGrand && kind!=InstrumentKind::BridgeGrand && kind!=InstrumentKind::CoupledGrand && kind!=InstrumentKind::UnisonGrand && kind!=InstrumentKind::DryGrand && kind!=InstrumentKind::Grand && kind!=InstrumentKind::Picked) {
             auto full=strike(kind,{1,1,1,1});
             auto dynamic=strike(kind,{.25f,.55f,1,.35f});
             check(power(dynamic)>0 && power(dynamic)<power(full),"Continuous voices must follow pressure changes");

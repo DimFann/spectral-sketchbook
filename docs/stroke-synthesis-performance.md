@@ -287,3 +287,27 @@ The five-second 1-2 kHz benchmark uses three repetitions and reports cold audio 
 | Triangle | 343.79 | 344.77 | 803.29 | 800.25 |
 | Blend | 496.36 | 491.00 | 1120.05 | 1113.59 |
 | Spectrum | 158.15 | 158.23 | 320.66 | 328.45 |
+
+## Fourth C3 evaluation
+
+Run `stroke_performance_bench.exe 7 piano auto` in Release for the [difference-map evaluation](c3-evaluation-v4.md). On the Ryzen 7 5700X3D and RTX 5080, the median milliseconds below compare Unison Grand (26) with Grand (27). Stereo times cover painting and synthesizing both channels including transfers. The extra bass workload holds 49 Hz for one second at strength 0.8.
+
+| Gesture | Unison voice | Grand voice | Unison stereo | Grand stereo |
+| --- | ---: | ---: | ---: | ---: |
+| Bass | 12.55 | 12.62 | 45.53 | 48.61 |
+| 220 Hz level | 12.62 | 12.85 | 46.52 | 48.11 |
+| 220 to 330 Hz glide | 14.34 | 14.53 | 49.06 | 49.90 |
+| 1760 Hz for 110 ms | 7.46 | 7.47 | 35.98 | 35.52 |
+
+The bass stroke adds 3.08 ms (6.8%) to stereo paint time. The other stereo ranges overlap. All 27 tests and GUI smoke passed. The new bass glide had maximum absolute CPU sample error of 4.48e-8 or less with CUDA and OpenCL. HIP was unavailable. The separate spectrogram application passed the identical-file and signed 6.02 dB comparisons.
+
+The three-run five-second 1-2 kHz workload gave these median cold audio times in milliseconds with `stroke_performance_bench.exe 3`. The source files for these measurements are local to the build directory, in `midfinal-notes.csv`, `v4-notes.csv` and `v4-piano.csv`.
+
+| Mode | Center before | Center after | Panned before | Panned after |
+| --- | ---: | ---: | ---: | ---: |
+| Sine | 79.38 | 79.42 | 165.94 | 165.23 |
+| Saw | 363.11 | 370.58 | 837.11 | 850.57 |
+| Square | 360.32 | 369.62 | 816.81 | 834.65 |
+| Triangle | 344.77 | 361.34 | 800.25 | 808.21 |
+| Blend | 491.00 | 500.16 | 1113.59 | 1127.23 |
+| Spectrum | 158.23 | 159.08 | 328.45 | 322.61 |

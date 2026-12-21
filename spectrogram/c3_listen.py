@@ -5,11 +5,16 @@ import wave
 import argparse
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--midrange', action='store_true', help='Compare the second and third Studio Grand revisions.')
-midrange = parser.parse_args().midrange
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument('--midrange', action='store_true', help='Compare the second and third Studio Grand revisions.')
+modes.add_argument('--diff', action='store_true', help='Compare the third and fourth Studio Grand revisions.')
+args = parser.parse_args()
+midrange = args.midrange
 folder = Path('test_samples')
 tracks = []
 versions = ['studio-grand-v2', 'studio-grand-v3'] if midrange else ['studio-grand', 'studio-grand-v2']
+if args.diff:
+    versions = ['studio-grand-v3', 'studio-grand-v4']
 for name in ['reference-10s', *versions]:
     path = folder / f'yamaca-c3-{name}.wav'
     with wave.open(str(path)) as w:
@@ -91,4 +96,34 @@ if midrange:
     filename = 'c3-midrange.html'
     html = html.replace('Earlier', 'Studio Grand v2').replace('Revised', 'Studio Grand v3')
     html = html.replace('High notes', 'Midrange').replace('[1.8,4.7]', '[0.7,3.6]')
+if args.diff:
+    filename = 'c3-diff-listen.html'
+    html = html.replace('Earlier', 'Studio Grand v3').replace('Revised', 'Studio Grand v4')
+    html = html.replace('High notes', 'Bass entrance').replace('[1.8,4.7]', '[3.6,5.6]')
+    # Display the signed panel of the two local scope exports. Both panels
+    # use the same ten-second horizontal scale and the player's audio clock.
+    panels = """
+<style>
+body{margin:3vh auto;max-width:960px}section{margin-bottom:14px}
+.maps{margin-top:18px} .maps a{color:#c2d1ef;display:block;margin:12px 0 5px}
+.maps svg{display:block;width:100%;background:#080e1a}
+.maps line{stroke:white;stroke-width:6;transform:translateX(var(--cursor,0%))}
+</style>
+<div class="maps">
+<small>90-1090 Hz &nbsp; / &nbsp; 0-10 seconds &nbsp; / &nbsp;
+<span style="color:#ffab6a">Orange = recording louder</span> &nbsp;
+<span style="color:#59d9ff">Blue = synthesis louder</span> &nbsp; Dark = close</small>
+"""
+    for version in ('v3', 'v4'):
+        image = f'c3-{version}-diff.png'
+        if not (folder / image).is_file():
+            raise FileNotFoundError(f'Generate {image} with scope.py --diff first')
+        panels += f"""
+<a href="{image}" target="_blank">Studio Grand {version} / Open full comparison</a>
+<svg viewBox="0 0 3840 1040" role="img" aria-label="Recording minus {version}">
+<image href="{image}" x="-168" y="-2610" width="4096" height="3795"/>
+<line x1="0" y1="0" x2="0" y2="1040"/>
+</svg>"""
+    html = html.replace('<script>',panels+'</div><script>').replace(
+        "clock.textContent=t.toFixed(2)", "document.documentElement.style.setProperty('--cursor', (10*t)+'%'); clock.textContent=t.toFixed(2)")
 (folder / filename).write_text(html.replace('TRACKS', repr(tracks)), encoding='utf8')

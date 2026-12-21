@@ -41,7 +41,7 @@ inline void resonate(std::span<const float> input,std::span<float> sum,double hz
 // Keep this scaling in sync with the barrel release in AudioKernels.h.
 inline double treble(double hz) {return std::clamp((hz-800.)/800.,0.,1.);}
 inline bool extendedRelease(const InstrumentSettings& s) {
-    return s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::CoupledGrand);
+    return s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::UnisonGrand) || s.preset==int(InstrumentKind::CoupledGrand);
 }
 inline double releaseTime(const InstrumentSettings& s,double hz) {
     double tail=s.release+3.*s.vibrato;
@@ -61,8 +61,11 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
     double upper=coupled?treble(key):0;
     double energy=std::clamp((touch-.46)/.30,0.,1.);
     // Focus the additional motion on the lower and middle registers.
-    const double body=s.preset==int(InstrumentKind::Grand)?std::clamp((1200.-key)/680.,0.,1.):0.;
+    const bool wound=s.preset==int(InstrumentKind::Grand);
+    const double bassWeight=wound?std::clamp((134.-key)/78.,0.,1.):0.;
+    const double body=(wound || s.preset==int(InstrumentKind::UnisonGrand))?std::clamp((1200.-key)/680.,0.,1.):0.;
     double stiffness=.00007+.00008*std::pow(key/440,1.45)+.00009*std::pow(70/key,1.3);
+    if(bassWeight>0) stiffness*=1-.32*bassWeight;
     double lifetime=std::max(.1f,s.decay)*std::clamp(std::pow(220/key,.28),.28,1.55);
     double drift=.0019*s.detune;
     double phase=tau*seed/4294967296.;
@@ -120,6 +123,24 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
             if(n==2) middle*=1-std::clamp((touch-.73)/.17,0.,1.);
             gain*=1+body*(.23*middle-.9*felt*(1-energy)-.06*std::clamp((310-hz)/130.,0.,1.));
         }
+        if(bassWeight>0) {
+            // Wound strings couple through many orders. The wider contact
+            // excites adjacent strike positions, avoiding exact spectral holes.
+            double hz=key*ratio;
+            if(n<=4) gain*=1-bassWeight*(n==3?.43:.2);
+            if(n>=5) {
+                double weight=bassWeight*std::clamp((n-4.)/4.,0.,1.);
+                double scale=std::clamp((key-23)/32.,.25,1.);
+                // The hammer loses relative high-order leverage on longer
+                // strings. Compress the velocity response of those partials.
+                double leverage=scale*(.28+.69*s.punch)/(1+5.4*s.punch*path.front().strength);
+                leverage*=1.06+.24*std::clamp((hz-550)/340.,0.,1.);
+                double contact=.68*std::sin(.347*n)+.32*std::sin(.53*n);
+                double radiation=1/(1+std::pow(hz/(940+660*hardness),4));
+                double bodyMode=leverage*(.32+.68*std::abs(contact))*radiation*(.55+.85*hardness);
+                gain=std::lerp(gain,std::copysign(bodyMode,contact),weight);
+            }
+        }
         if(std::abs(gain)<.00002) continue;
         double damping=(1.65+.36*n+.013*n*n)/lifetime;
         double angle=phase*n+.08*n;
@@ -127,6 +148,8 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
             damping*=.67+.17*std::sin(key*ratio*.024)+.21*std::min(3.,key*ratio/1700);
             angle+=.73*std::sin(key*ratio*.034)+.38*std::cos(n*3.7);
         }
+        if(bassWeight>0 && n>5)
+            damping*=1-.55*bassWeight*std::clamp((n-5.)/11.,0.,1.);
         // Split the treble fundamental into a prompt bridge impulse and
         // a quieter, freely ringing unison. Both follow the drawn pitch.
         if(upper>0 && n==1) {
@@ -257,6 +280,26 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
             board+=.24*(coupledSignal-board);
             wall+=.24*(board-wall);
             dry[i]+=float(body*s.metal*wall);
+        }
+    }
+    if(wound && s.metal>0) {
+        // A short band of hammer-driven bridge energy fills the onset
+        // between string modes. Emphasize the upper body, not the hiss.
+        // Even a treble strike transmits an impulse into the lower board.
+        double x=0,y=0,u=0,v=0,amplitude=s.metal*(.34+.68*touch);
+        double weight=.75+.25*body;
+        const double decay=std::exp(-1/(rate*.039));
+        uint32_t rng=seed^uint32_t(key*479)^0x951442d1u;
+        for(int i=0;i<std::min(count,int(.45*rate));++i) {
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+            double pressure=amplitude*(rng/2147483648.-1.);
+            double next=.934*x-.118*y+pressure;
+            u=.979*u-.024*v+pressure;
+            v+=.024*u;
+            y+=.118*next;
+            x=next;
+            dry[i]+=float(.205*weight*y+.12*v);
+            amplitude*=decay;
         }
     }
     auto result=dry;

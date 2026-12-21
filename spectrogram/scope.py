@@ -102,10 +102,12 @@ def palette():
 
 
 def render(paths, output, start=0., duration=10., low=0., high=4000., window=8192,
-           floor=-100., ceiling=-20.):
+           floor=-100., ceiling=-20., diff=False):
     if not (0 <= start and 0 < duration <= 120 and 0 <= low < high <= RATE/2
             and -160 <= floor < ceiling <= 10 and len(paths) in (1, 2)):
         raise ValueError('Select one or two files, 0-24000 Hz and up to 120 seconds.')
+    if diff and len(paths) != 2:
+        raise ValueError('Choose a reference and a comparison clip for the difference view.')
     output = Path(output).with_suffix('.png')
     if any(output.resolve() == Path(p).resolve() or
            output.with_suffix('.json').resolve() == Path(p).resolve() for p in paths):
@@ -116,7 +118,7 @@ def render(paths, output, start=0., duration=10., low=0., high=4000., window=819
         raise ValueError('No audio at the requested time.')
     duration = count / RATE
     height = 1040 if len(paths) == 2 else 2048
-    canvas = Image.new('RGB', (4096, 240 + len(paths) * (height + 145)), '#0c1222')
+    canvas = Image.new('RGB', (4096, 240 + (len(paths) + int(diff)) * (height + 145)), '#0c1222')
     draw = ImageDraw.Draw(canvas)
     lut = palette()
     x = 168
@@ -131,15 +133,7 @@ def render(paths, output, start=0., duration=10., low=0., high=4000., window=819
     draw.text((2680, 50), 'dBFS', font=font(30))
     report = dict(start_s=start, duration_s=duration, window=window, fft=2*window,
                   low_hz=low, high_hz=high, floor=floor, ceiling=ceiling, files=[])
-    for index, (path, signal) in enumerate(zip(paths, audio)):
-        pixels, stats = analyze(signal[:count], window, low, high)
-        report['files'].append(dict(file=Path(path).name, **stats))
-        y = 240 + index * (height + 145)
-        draw.text((x, y-62), Path(path).name[:100], font=font(38), fill='#f6d792')
-        draw.text((4008, y-58), f"RMS {stats['rms_dbfs']:.2f} dBFS", font=font(32), anchor='rt')
-        levels = np.asarray(Image.fromarray(pixels).resize((WIDTH, height), Image.Resampling.BILINEAR))
-        canvas.paste(Image.fromarray(lut[np.clip((levels-floor)*255/(ceiling-floor), 0, 255)
-                                          .astype('uint8')]), (x, y))
+    def axes(y):
         for i in range(11):
             yy = y + int(height*i/10)
             xx = x + int(WIDTH*i/10)
@@ -149,6 +143,38 @@ def render(paths, output, start=0., duration=10., low=0., high=4000., window=819
             draw.line((xx, y+height, xx, y+height+12), '#8592af', 2)
         draw.text((35, y-60), 'Hz', font=font(28))
         draw.text((55, y+height+15), 'sec', font=font(28))
+
+    for index, (path, signal) in enumerate(zip(paths, audio)):
+        pixels, stats = analyze(signal[:count], window, low, high)
+        report['files'].append(dict(file=Path(path).name, **stats))
+        y = 240 + index * (height + 145)
+        draw.text((x, y-62), Path(path).name[:100], font=font(38), fill='#f6d792')
+        draw.text((4008, y-58), f"RMS {stats['rms_dbfs']:.2f} dBFS", font=font(32), anchor='rt')
+        levels = np.asarray(Image.fromarray(pixels).resize((WIDTH, height), Image.Resampling.BILINEAR))
+        canvas.paste(Image.fromarray(lut[np.clip((levels-floor)*255/(ceiling-floor), 0, 255)
+                                          .astype('uint8')]), (x, y))
+        axes(y)
+        if diff:
+            # Compare calibrated scalar images before palette mapping. Keep
+            # their display floor but do not clip strong peaks to the ceiling.
+            if index == 0:
+                delta = np.maximum(levels, floor)
+            else:
+                delta -= np.maximum(levels, floor)
+    if diff:
+        y += height + 145
+        draw.text((x, y-62), 'Difference    /    first minus second', font=font(38))
+        draw.text((1880, y-60), 'First louder   +18 dB', font=font(34), fill='#ffab6a')
+        draw.text((2600, y-60), 'Equal   0 dB', font=font(34), fill='#b9c1d2')
+        draw.text((3240, y-60), 'Second louder   -18 dB', font=font(34), fill='#59d9ff')
+        colors = np.array([[68,208,255], [8,14,26], [255,141,66]])
+        table = np.stack([np.interp(np.arange(511), [0,255,510], c) for c in colors.T], axis=1)
+        indices = np.rint(np.clip(delta/18, -1, 1)*255+255).astype('uint16')
+        canvas.paste(Image.fromarray(table.astype('uint8')[indices]), (x, y))
+        axes(y)
+        report['difference'] = dict(first_minus_second_db=float(delta.mean()),
+            mean_absolute_db=float(np.abs(delta).mean()), above_6db=float((delta>6).mean()),
+            below_minus_6db=float((delta< -6).mean()), color_limit_db=18)
     canvas.save(output)
     output.with_suffix('.json').write_text(json.dumps(report, indent=2), encoding='utf8')
     return output
@@ -178,6 +204,9 @@ def gui():
             field.insert(0, str(value))
         field.grid(row=row, column=1, sticky='ew')
         inputs[name] = field
+    difference = tk.BooleanVar()
+    ttk.Checkbutton(box, text='Difference map (pick reference first)', variable=difference).grid(
+        row=8, columnspan=2, sticky='w', pady=6)
     pool = ThreadPoolExecutor(1)
     def poll(job):
         if not job.done():
@@ -193,7 +222,16 @@ def gui():
         except Exception as exc:
             messagebox.showerror('Spectrogram', str(exc))
     def choose():
-        paths = filedialog.askopenfilenames(title='Select one or two audio clips')
+        if difference.get():
+            first = filedialog.askopenfilename(title='Choose reference')
+            if not first:
+                return
+            second = filedialog.askopenfilename(title='Choose comparison')
+            if not second:
+                return
+            paths = (first, second)
+        else:
+            paths = filedialog.askopenfilenames(title='Select one or two audio clips')
         if not paths:
             return
         if len(paths) > 2:
@@ -205,10 +243,10 @@ def gui():
         output = filedialog.asksaveasfilename(defaultextension='.png', filetypes=[('PNG', '*.png')])
         if output:
             button.config(state='disabled', text='Rendering...')
-            poll(pool.submit(render, paths, output, **opts))
+            poll(pool.submit(render, paths, output, diff=difference.get(), **opts))
     button = ttk.Button(box, text='Choose one or two clips...', command=choose)
-    button.grid(row=8, columnspan=2, sticky='ew', pady=(18, 5))
-    ttk.Label(box, text='Saves a 4096 px PNG and JSON measurements.').grid(row=9, columnspan=2)
+    button.grid(row=9, columnspan=2, sticky='ew', pady=(18, 5))
+    ttk.Label(box, text='Saves a 4096 px PNG and JSON measurements.').grid(row=10, columnspan=2)
     root.mainloop()
 
 
@@ -220,6 +258,7 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('paths', nargs='+')
         parser.add_argument('-o', '--output', required=True)
+        parser.add_argument('--diff', action='store_true', help='Add signed difference panel for a pair')
         parser.add_argument('--window', type=int, choices=WINDOWS, default=8192)
         for name, default in [('start', 0), ('duration', 10), ('low', 0), ('high', 4000),
                               ('floor', -100), ('ceiling', -20)]:

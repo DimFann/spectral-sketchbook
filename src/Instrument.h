@@ -4,7 +4,7 @@
 #include <string>
 
 namespace drawdaw {
-enum class InstrumentKind {Bass,Kick,Pluck,ClosedHat,OpenHat,Snare,Clap,Tom,Lead,Pad,Bell,ElectricPiano,Wind,Brass,NoiseFx,Piano,Organ,Picked,Bowed,Mallet,Cymbal,FM,DryGrand,RoomGrand,BridgeGrand,CoupledGrand,Grand,Count};
+enum class InstrumentKind {Bass,Kick,Pluck,ClosedHat,OpenHat,Snare,Clap,Tom,Lead,Pad,Bell,ElectricPiano,Wind,Brass,NoiseFx,Piano,Organ,Picked,Bowed,Mallet,Cymbal,FM,DryGrand,RoomGrand,BridgeGrand,CoupledGrand,UnisonGrand,Grand,Count};
 inline constexpr int instrumentCount=int(InstrumentKind::Count);
 struct InstrumentSettings {
     int preset=0; // Stable preference IDs; the original Bass/Kick/Pluck remain 0/1/2.
@@ -30,7 +30,7 @@ struct InstrumentControl {
 const InstrumentInfo& instrumentInfo(int preset);
 inline bool usesStrikePressure(int preset) {
     auto kind=InstrumentKind(preset);
-    return !instrumentInfo(preset).sustained || kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand || kind==InstrumentKind::CoupledGrand || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand || kind==InstrumentKind::Piano || kind==InstrumentKind::Picked;
+    return !instrumentInfo(preset).sustained || kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand || kind==InstrumentKind::CoupledGrand || kind==InstrumentKind::UnisonGrand || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand || kind==InstrumentKind::Piano || kind==InstrumentKind::Picked;
 }
 std::span<const InstrumentControl> instrumentControls(int preset);
 WaveMix instrumentDefaultWave(int preset,float pan=0);

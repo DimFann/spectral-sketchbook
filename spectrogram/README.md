@@ -28,3 +28,24 @@ For the [midrange comparison](../docs/c3-evaluation-v3.md), run `python spectrog
 The original comparison uses the saved baseline preview. For a three-way evaluation, append the revised preview path to the last command. The [second evaluation](../docs/c3-evaluation-v2.md) includes instructions.
 
 The FFmpeg command skips an existing output. The local reference, comparison clips, executable and generated plots are excluded from Git. The [evaluation](../docs/c3-evaluation.md) records the findings.
+
+## Difference maps
+
+In the standalone app, enable **Difference map**, then pick a reference and a comparison in that order. The export adds a third panel. Orange highlights energy missing in the comparison, blue highlights excess and dark areas indicate agreement. Check that the two files are aligned before comparing. The tool uses the common duration. It applies no alignment, gain matching or masking based on the music.
+
+The tool subtracts the resampled scalar dB images before color mapping, with both images bounded below by the selected floor. The ceiling affects only the two source previews. Difference colors saturate at +/-18 dB. The JSON includes the signed mean, mean absolute error and the fractions above +6 and below -6 dB over all displayed pixels. To verify polarity and a known 2:1 amplitude ratio, run `python spectrogram/test_scope.py`.
+
+To reproduce the [fourth C3 evaluation](../docs/c3-evaluation-v4.md), use the existing local previews or generate the new one with the updated build. The score tool requires a fresh output stem.
+
+```powershell
+.\build\Release\stroke_performance_bench.exe --score test_samples/yamaca-c3-studio-grand.txt "Studio Grand" test_samples/yamaca-c3-studio-grand-v4 10
+foreach ($version in @("v3", "v4")) {
+    $pair = @("test_samples/yamaca-c3-reference-10s.wav", "test_samples/yamaca-c3-studio-grand-$version.wav")
+    python spectrogram/scope.py @pair --low 90 --high 1090 --diff -o "test_samples/c3-$version-diff.png"
+    python spectrogram/scope.py @pair --low 90 --high 1090 --diff --start 3.6 --duration 2 -o "test_samples/c3-$version-bass-diff.png"
+}
+python spectrogram/c3_diff.py test_samples/yamaca-c3-studio-grand-v4.wav
+python spectrogram/c3_listen.py --diff
+```
+
+Open `test_samples/c3-diff-listen.html` beside both full comparison PNGs. The page embeds the clips and displays the difference panels at the same scale. Keys 1, 2 and 3 select recording, v3 and v4 respectively. The two maps share the playhead. The C3 analysis prints matched regions on the original FFT grid with 10 ms hops. Bias is reference minus measured. The percentile columns subtract percentiles of the two distributions in each region. The last two columns count differences over 6 dB in each direction as percentages.

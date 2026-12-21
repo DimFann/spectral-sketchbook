@@ -162,7 +162,7 @@ This reports cold/unchanged stereo renders, four live-size edits, recomputed ton
 
 For the five-second 1–2 kHz Notes/Spectrum benchmark, build and run `stroke_performance_bench` as described in the [performance report](stroke-synthesis-performance.md). It covers all four Notes waveforms and a blend, centered/panned output, painting versus synthesis, cache reuse, local/full edits, project reconstruction, and isolated envelope/pan optimization probes. The probes validate finite output, sample counts and maximum differences; they are excluded from the application. Timing results are observations rather than timing assertions in CTest.
 
-`stroke_project_tests` uses the application serializer and checks exact reconstructed canvas/stereo output across all 27 instrument engines, tool switches, phase seeds, canonical worker brush input, time deletion/copy/paste/moves, head/tail trims, partial erasing, lasso extraction/removal/movement, layers, shared geometry and clear. Dense smooth instrument input must reduce to its envelope endpoints before both live synthesis and saving. File-size budgets guard against accidental rendered payloads. Corruption, unsupported raw grids, atomic failure, old-format rejection and cancellation are covered.
+`stroke_project_tests` uses the application serializer and checks exact reconstructed canvas/stereo output across all 28 instrument engines, tool switches, phase seeds, canonical worker brush input, time deletion/copy/paste/moves, head/tail trims, partial erasing, lasso extraction/removal/movement, layers, shared geometry and clear. Dense smooth instrument input must reduce to its envelope endpoints before both live synthesis and saving. File-size budgets guard against accidental rendered payloads. Corruption, unsupported raw grids, atomic failure, old-format rejection and cancellation are covered.
 
 Historical grid/PCM persistence assertions in older DSP tests use `tests/GridProjectIO.*`, a test-only codec. They protect existing synthesis/cache behavior but do not provide application compatibility with old files. `file_tests` opens a newly generated stroke project through the actual background audio/cache preparation path.
 
@@ -185,7 +185,7 @@ With the local transcription and an unused output stem, run the following in Pow
 
 The final argument trims the project to ten seconds. Omit it to keep full releases. The tool paints through the same path as **Stroke list...**, saves a stroke-only project, checks both channels after reopening and writes a separate WAV. The score contains only note events. The recording is unnecessary for replay. Stroke project tests cover invalid rows, cancellation and rebuilding a layer. GUI smoke exercises Example, Add strokes and Undo.
 
-See the [third C3 evaluation](c3-evaluation-v3.md) for the current Studio Grand comparison. Palette tests compare midrange sidebands over four held windows and check exact treble preservation. GPU comparisons exercise a midrange glide and the preceding engine with a treble glide and barrel mix.
+See the [fourth C3 evaluation](c3-evaluation-v4.md) for the current Studio Grand comparison. Palette tests check midrange sidebands, sustained bass partials and treble release energy. GPU comparisons exercise a bass glide, midrange glides and a treble glide with barrel mix.
 
 ### Grand piano checks
 
