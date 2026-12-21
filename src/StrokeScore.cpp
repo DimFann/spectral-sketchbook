@@ -56,7 +56,7 @@ std::string layerScore(const Spectrogram& layer) {
         if(node==layer.strokes && node->kind==StrokeOp::Tail) continue;
         if(node->kind==StrokeOp::Empty || node->kind==StrokeOp::Configure || node->kind==StrokeOp::Mode) continue;
         auto& a=node->values;
-        if(node->kind!=StrokeOp::Instrument || a.size()!=27 || a[22]!=a[25] || a[23]!=a[26])
+        if(node->kind!=StrokeOp::Instrument || instrumentPathEnd(a)!=27 || a[22]!=a[25] || a[23]!=a[26])
             throw std::runtime_error("Only straight notes with constant pressure and no later edits can be listed.");
         notes.push_back({a[21],a[24],a[22],float(a[23])});
         if(notes.size()>1000) throw std::runtime_error("Too many notes for the editor.");

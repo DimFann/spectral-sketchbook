@@ -22,6 +22,14 @@
 namespace drawdaw {
 void Brush::setHardness(float value) {softness=2*(1-std::clamp(value,0.0f,1.0f));}
 namespace {
+bool readControls(std::istream& row,InstrumentSettings& settings,std::span<const InstrumentControl> controls) {
+    for(auto& c:controls) {
+        float v;
+        if(!(row>>v) || !(v>=c.minimum && v<=c.maximum)) return false;
+        settings.*c.value=v;
+    }
+    return true;
+}
 std::string_view trim(std::string_view s) {
     auto first=s.find_first_not_of(" \t\r\n");
     if(first==std::string_view::npos) return {};
@@ -80,12 +88,16 @@ Preferences Preferences::load(const std::filesystem::path& path) {
             bool valid=false;
             for(auto& factory:factoryInstruments())
                 if(factory.family==patch.family && factory.settings.preset==id) valid=true;
-            for(auto& control:instrumentControls(id)) {
-                float v;
-                if(!(row>>v) || !(v>=control.minimum && v<=control.maximum)) {valid=false;break;}
-                patch.settings.*control.value=v;
-            }
+            if(!readControls(row,patch.settings,instrumentControls(id))) continue;
+            row>>std::ws;
+            if(!row.eof() && !readControls(row,patch.settings,recordingControls())) continue;
             if(valid) p.customInstruments.push_back(std::move(patch));
+        }
+        else if(key=="instrument.recording") {
+            std::istringstream row{std::string(value)};
+            row.imbue(std::locale::classic());
+            auto settings=p.drawBrush.instrument;
+            if(readControls(row,settings,recordingControls())) p.drawBrush.instrument=settings;
         }
         else if(key=="instrument.preset") integer(value,p.drawBrush.instrument.preset,0,instrumentCount-1);
         else if(key=="instrument.attack") number(value,p.drawBrush.instrument.attack,.001f,2);
@@ -217,6 +229,9 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
     constexpr std::array names={"select","brush","erase","sample","lasso"};
     for(size_t i=0;i<names.size();++i) out<<"hotkey."<<names[i]<<".key="<<toolHotkeys[i].key<<'\n'
         <<"hotkey."<<names[i]<<".modifiers="<<toolHotkeys[i].modifiers<<'\n';
+    out<<"instrument.recording=";
+    for(auto& c:recordingControls()) out<<' '<<drawBrush.instrument.*c.value;
+    out<<'\n';
     out<<"instrument.choice="<<instrumentChoice<<'\n';
     for(auto& favorite:instrumentFavorites) out<<"instrument.favorite="<<favorite<<'\n';
     for(auto& patch:customInstruments) {
@@ -224,6 +239,7 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
         out<<"instrument.custom="<<std::quoted(patch.family)<<' '<<std::quoted(patch.name)<<' '<<patch.settings.preset
            <<' '<<w.r<<' '<<w.g<<' '<<w.b<<' '<<w.triangleDensity;
         for(auto& control:instrumentControls(patch.settings.preset)) out<<' '<<patch.settings.*control.value;
+        for(auto& c:recordingControls()) out<<' '<<patch.settings.*c.value;
         out<<'\n';
     }
     out.close();

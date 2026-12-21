@@ -12,6 +12,9 @@ struct InstrumentSettings {
     float decay=.45f,punch=.65f,click=.15f;
     float noise=.5f,metal=.65f,spread=.012f,character=.35f;
     float vibrato=.15f,detune=.25f,drive=0;
+    // Zero perspective and room mix preserve the original dry stroke.
+    float micSide=0,micDistance=.76f,micWidth=1;
+    float roomMix=0,roomSize=4,roomDamping=.55f,roomWidth=.7f;
     bool operator==(const InstrumentSettings&) const = default;
     static InstrumentSettings defaults(int preset);
 };
@@ -33,6 +36,10 @@ inline bool usesStrikePressure(int preset) {
     return !instrumentInfo(preset).sustained || kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand || kind==InstrumentKind::CoupledGrand || kind==InstrumentKind::UnisonGrand || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand || kind==InstrumentKind::Piano || kind==InstrumentKind::Picked;
 }
 std::span<const InstrumentControl> instrumentControls(int preset);
+std::span<const InstrumentControl> recordingControls();
+void resolveMicrophone(InstrumentSettings&,WaveMix&,double hz);
+size_t instrumentPathEnd(std::span<const double> values,InstrumentSettings* settings=nullptr);
+void appendRoom(std::vector<double>& values,const InstrumentSettings&);
 WaveMix instrumentDefaultWave(int preset,float pan=0);
 struct InstrumentPoint {double seconds=0,hz=55;float strength=1;};
 std::vector<InstrumentPoint> canonicalInstrumentPath(std::span<const InstrumentPoint>);

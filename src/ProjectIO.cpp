@@ -69,13 +69,14 @@ void validate(const StrokeOperation& node) {
             for(size_t j=i+7;j<i+12;++j) if(a[j]<0 || a[j]>4) fail("Invalid stroke waveform.");
             if(a[i+12]!=-1 && (a[i+12]<0 || a[i+12]>4)) fail("Invalid stroke waveform.");
         }break;
-    case StrokeOp::Instrument:
-        if(a.size()<24 || (a.size()-21)%3) fail("Invalid instrument path.");
+    case StrokeOp::Instrument: {
+        auto end=instrumentPathEnd(a);
         integer(a[0],instrumentCount-1);integer(a[20],UINT32_MAX);
         for(size_t i=1;i<14;++i) if(a[i]<0 || a[i]>20) fail("Invalid instrument settings.");
         for(size_t i=14;i<19;++i) if(a[i]<0 || a[i]>4) fail("Invalid instrument waveform.");
         if(a[19]!=-1 && (a[19]<0 || a[19]>4)) fail("Invalid instrument waveform.");
-        for(size_t i=21;i<a.size();i+=3) if(a[i]<0 || a[i]>120 || a[i+1]<1 || a[i+1]>24000 || a[i+2]<0 || a[i+2]>1) fail("Invalid instrument point.");break;
+        for(size_t i=21;i<end;i+=3) if(a[i]<0 || a[i]>120 || a[i+1]<1 || a[i+1]>24000 || a[i+2]<0 || a[i+2]>1) fail("Invalid instrument point.");break;
+    }
     case StrokeOp::Mode:if(a.size()!=1) fail("Invalid mode change.");integer(a[0],2);break;
     case StrokeOp::Tail:case StrokeOp::Head:if(a.size()!=1) fail("Invalid trim.");integer(a[0],5760000);break;
     case StrokeOp::DeleteTime:case StrokeOp::PasteTime:case StrokeOp::MoveTime:
@@ -153,7 +154,11 @@ void replaceInstrumentSound(Spectrogram& layer,StrokeSource target,const Instrum
     }
     auto replacement=std::make_shared<StrokeOperation>(*target);
     auto& v=replacement->values;
-    auto recipe=instrumentRecipe(settings,wave,uint32_t(v.at(20)));
+    v.resize(instrumentPathEnd(v));
+    auto effective=settings;
+    resolveMicrophone(effective,wave,v.at(22));
+    appendRoom(v,effective);
+    auto recipe=instrumentRecipe(effective,wave,uint32_t(v.at(20)));
     std::copy(recipe.begin(),recipe.end(),v.begin());
     for(auto it=chain.rbegin();it!=chain.rend();++it) {
         auto next=std::make_shared<StrokeOperation>(**it);

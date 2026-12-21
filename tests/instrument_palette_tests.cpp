@@ -29,6 +29,10 @@ int main() {
           ids.contains("Keys/Harpsichord") && ids.contains("Hi-Hat/Open"),"Missing core sounds");
     library.instrumentChoice="Keys/Concert Grand";
     library.instrumentFavorites={"Keys/Concert Grand","Hi-Hat/Open"};
+    auto& recording=library.drawBrush.instrument;
+    recording.micSide=-.68f;recording.micWidth=.52f;recording.micDistance=1.25f;
+    recording.roomMix=.33f;recording.roomSize=5.7f;recording.roomDamping=.8f;recording.roomWidth=.42f;
+    for(auto& c:recordingControls()) library.customInstruments.front().settings.*c.value=recording.*c.value;
     std::string libraryError;
     check(library.save(folder/"prefs.ini",libraryError) && Preferences::load(folder/"prefs.ini")==library,"Instrument library must round trip");
     for(auto kind:{InstrumentKind::Grand,InstrumentKind::Piano,InstrumentKind::Picked}) {

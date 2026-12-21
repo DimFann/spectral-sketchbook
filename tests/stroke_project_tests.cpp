@@ -40,6 +40,32 @@ int main() {
         try {paintScore(layer,notes,settings,wave,true,&stop);} catch(const ImportCancelled&) {}
         check(layerScore(layer)==text,"Cancellation must preserve original gestures");
     }
+    {
+        auto s=InstrumentSettings::defaults(int(InstrumentKind::Bell));
+        auto wave=instrumentDefaultWave(s.preset);
+        auto notes=parseScore("0 .16 220 .55");
+        Spectrogram layer;layer.setDrawingMode(2);
+        paintScore(layer,notes,s,wave,false);
+        auto dry=synthesize(layer,nullptr,-1);
+        auto text=layerScore(layer);
+        s.roomMix=.45f;s.roomSize=3.7f;s.roomWidth=.85f;s.roomDamping=.76f;
+        replaceInstrumentSound(layer,layer.strokes,s,wave);
+        auto wet=roundtrip(layer,"room on original strike");
+        check(layerScore(wet)==text && wet.strokes->values.size()==32,"Room must keep the score readable");
+        check(synthesize(wet,nullptr,-1)!=dry && synthesize(wet,nullptr,-1)!=synthesize(wet,nullptr,1),"Stereo reflections missing");
+        auto broken=wet.strokes->values;broken[28]=0;
+        bool rejected=false;
+        try {instrumentPathEnd(broken);} catch(const std::exception&) {rejected=true;}
+        check(rejected,"Invalid room size must be rejected");
+        s.roomMix=0;
+        replaceInstrumentSound(wet,wet.strokes,s,wave);
+        check(wet.strokes->values.size()==27 && synthesize(wet,nullptr,-1)==dry,"Disabling room must restore dry recipe");
+        s.micSide=1;s.roomMix=.5f;
+        paintScore(layer,notes,s,instrumentDefaultWave(s.preset,1),true);
+        auto silent=synthesize(layer,nullptr,-1);
+        check(std::all_of(silent.begin(),silent.end(),[](float v){return v==0;}),"Microphone must respect hard barrel pan");
+        roundtrip(layer,"positioned room");
+    }
     Spectrogram blank;roundtrip(blank,"blank");check(std::filesystem::file_size(path)<100,"Blank projects should be tiny");
     Spectrogram paint;paint.lengthSamples=24000;
     auto before=paint;

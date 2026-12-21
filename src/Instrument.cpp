@@ -6,6 +6,7 @@
 #include "WaveOscillator.h"
 #include <numbers>
 #include <limits>
+#include <stdexcept>
 #include <array>
 
 namespace drawdaw {
@@ -38,7 +39,86 @@ std::vector<InstrumentPoint> canonicalInstrumentPath(std::span<const InstrumentP
     }
     std::vector<InstrumentPoint> compact;for(size_t i=0;i<path.size();++i) if(keep[i]) compact.push_back(path[i]);return compact;
 }
-InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+// Resolve once at the initial pitch, before CPU/GPU rendering. The resulting
+// controls fit the existing gesture recipe and remain constant through slides.
+void resolveMicrophone(InstrumentSettings& s,WaveMix& wave,double hz) {
+    if(s.micSide==0) return;
+    float amount=std::abs(s.micSide);
+    double along=std::clamp(std::log2(hz/27.5)*12/87,0.,1.);
+    if(s.micSide<0) along=1-along;
+    double meters=std::round(s.micDistance*100.)/100.;
+    auto distance=[&](double gap){return std::hypot(meters+.85*gap,.53*gap);};
+    float nearKey=float((distance(1.22)-distance(1.22*(1-along)))/(distance(1.22)-distance(0)));
+    float scale=std::clamp(.76f/s.micDistance,.25f,1.5f);
+    float pan=wave.pan();
+    pan+=(1-std::abs(pan))*s.micWidth*s.micSide*scale*(-.075f+.29f*nearKey);
+    wave.left=.5f*(1-pan);
+    wave.right=.5f*(1+pan);
+    float depth=std::clamp(nearKey+.4f*(scale-1),0.f,1.f);
+    // Offset the Studio Grand reference profile so edits to the underlying
+    // patch remain audible at full perspective.
+    auto adjust=[&](float original,float base,float target,float low,float high) {
+        return std::clamp(std::lerp(original,(original-base)+target,amount),low,high);
+    };
+    s.brightness=adjust(s.brightness,.68f,.40f+.38f*depth,0,1);
+    s.attack=adjust(s.attack,.003f,.006f-.004f*depth,.001f,2);
+    if(s.preset>=int(InstrumentKind::DryGrand) && s.preset<=int(InstrumentKind::Grand)) {
+        s.metal=adjust(s.metal,.63f,.61f-.19f*depth,0,1);
+        float width=std::lerp(.002f,(s.spread-.029f)+(.003f+.034f*nearKey),s.micWidth*scale);
+        s.spread=std::clamp(std::lerp(s.spread,width,amount),.002f,.04f);
+    }
+    s.micSide=0;
+}
+
+// Optional suffix after the point triples. The negative tag cannot be a
+// pressure. Dry gestures retain their exact original layout.
+void appendRoom(std::vector<double>& a,const InstrumentSettings& s) {
+    if(s.roomMix>0) a.insert(a.end(),{s.roomMix,s.roomSize,s.roomDamping,s.roomWidth,-1.});
+}
+size_t instrumentPathEnd(std::span<const double> a,InstrumentSettings* settings) {
+    size_t end=a.size();
+    if(end>=29 && end%3==2 && a.back()==-1) {
+        end-=5;
+        if(!(a[end]>0 && a[end]<=1 && a[end+1]>=2 && a[end+1]<=12 &&
+             a[end+2]>=0 && a[end+2]<=1 && a[end+3]>=0 && a[end+3]<=1))
+            throw std::runtime_error("Invalid room settings.");
+        if(settings) {
+            settings->roomMix=float(a[end]);settings->roomSize=float(a[end+1]);
+            settings->roomDamping=float(a[end+2]);settings->roomWidth=float(a[end+3]);
+        }
+    }
+    if(end<24 || end%3) throw std::runtime_error("Invalid instrument path.");
+    return end;
+}
+
+// One shared post-process for both backends. Unequal round trips with
+// low-pass feedback add a short stereo tail without retaining any audio.
+static void reflectRoom(InstrumentVoice& voice,const InstrumentSettings& s) {
+    if(s.roomMix<=0 || voice.samples.empty()) return;
+    constexpr int rate=Spectrogram::sampleRate;
+    int a=int(rate*2*s.roomSize/343),b=int(a*1.37f);
+    float feedback=.66f-.34f*s.roomDamping;
+    float cutoff=.95f-.87f*s.roomDamping;
+    size_t length=voice.samples.size()+size_t(b*std::ceil(std::log(.001f)/std::log(feedback)));
+    voice.samples.resize(length);
+    if(s.roomWidth>0 || !voice.side.empty()) voice.side.resize(length);
+    std::vector<float> delay(a+b);
+    int l=0,r=a;
+    float left=0,right=0;
+    for(size_t i=0;i<length;++i) {
+        left+=cutoff*(delay[l]-left);
+        right+=cutoff*(delay[r]-right);
+        float dry=voice.samples[i];
+        delay[l]=dry+feedback*right;
+        delay[r]=dry-feedback*left;
+        if(++l==a) l=0;
+        if(++r==a+b) r=a;
+        float wet=.32f*s.roomMix*std::min(1.f,float(length-1-i)/480);
+        voice.samples[i]+=wet*(left+right);
+        if(!voice.side.empty()) voice.side[i]+=wet*s.roomWidth*(left-right);
+    }
+}
+static InstrumentVoice renderDryVoice(std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
     if(input.empty()) return {};
     auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
     const bool sustained=instrumentInfo(settings.preset).sustained;
@@ -204,16 +284,30 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     if(std::none_of(voice.begin(),voice.end(),[](float v){return v!=0;})) return {};
     return grand::stereo(offset,std::move(voice),settings);
 }
+InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+    auto s=settings;
+    if(s.micSide!=0) {
+        auto path=canonicalInstrumentPath(input);
+        if(path.empty()) return {};
+        resolveMicrophone(s,wave,path.front().hz);
+    }
+    auto voice=renderDryVoice(input,s,wave,seed);
+    reflectRoom(voice,s);
+    return voice;
+}
 std::vector<double> instrumentRecipe(const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
     return {double(settings.preset),settings.attack,settings.release,settings.brightness,settings.decay,settings.punch,settings.click,settings.noise,settings.metal,settings.spread,settings.character,settings.vibrato,settings.detune,settings.drive,wave.r,wave.g,wave.b,wave.left,wave.right,wave.triangleDensity,double(seed)};
 }
-bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,const InstrumentSettings& brush,WaveMix wave,uint32_t seed) {
     auto path=canonicalInstrumentPath(input);
     if(path.empty() || layer.spectralMode) return false;
+    auto settings=brush;
+    resolveMicrophone(settings,wave,path.front().hz);
     auto rendered=renderInstrumentVoice(path,settings,wave,seed);
     if(rendered.samples.empty()) return false;
     auto recipe=instrumentRecipe(settings,wave,seed);
     for(auto p:path) {recipe.push_back(p.seconds);recipe.push_back(p.hz);recipe.push_back(p.strength);}
+    appendRoom(recipe,settings);
     StrokeRecording record(layer,StrokeOp::Instrument,std::move(recipe));
     auto& voice=rendered.samples;int offset=rendered.offset,count=int(voice.size());
     constexpr double rate=Spectrogram::sampleRate;

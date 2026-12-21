@@ -62,7 +62,7 @@ constexpr InstrumentControl response{"Expression",&InstrumentSettings::punch,0,1
 constexpr InstrumentControl toneMix{"Barrel mix",&InstrumentSettings::click,0,1,"%.2f","Blend from the natural model toward the waveform chosen on the barrel."};
 constexpr InstrumentControl body{"Resonance",&InstrumentSettings::metal,0,1,"%.2f","Blend the soundboard response and ringing undamped strings into the piano."};
 constexpr InstrumentControl pedal{"Pedal",&InstrumentSettings::vibrato,0,1,"%.2f","Lift the dampers for this stroke, adding sympathetic ringing and up to three seconds of tail."};
-constexpr InstrumentControl width{"Stereo width",&InstrumentSettings::spread,.002f,.04f,"%.3f","Spread the body reflections around the barrel pan. Minimum gives mono."};
+constexpr InstrumentControl width{"Stereo width",&InstrumentSettings::spread,.002f,.04f,"%.3f","Spread the body reflections around the barrel pan. Mic placement and added room width can also affect stereo."};
 constexpr std::array grand={brightness,hammer,body,pedal,sustain,release,unison,width,impact,attack,response,toneMix,drive};
 constexpr std::array acoustic={brightness,hammer,sustain,release,unison,impact,attack,response,toneMix,drive};
 constexpr std::array organ={brightness,stops,attack,release,breath,response,toneMix,drive};
@@ -85,6 +85,18 @@ constexpr std::array piano={brightness,decay,bellAmount,drive};
 constexpr std::array wind={brightness,attack,release,reed,breath,vibrato};
 constexpr std::array brass={brightness,attack,release,bite,breath,vibrato};
 constexpr std::array fx={brightness,attack,release,noiseMix,color};
+}
+std::span<const InstrumentControl> recordingControls() {
+    static constexpr InstrumentControl controls[]={
+        {"Mic side",&InstrumentSettings::micSide,-1,1,"%.2f","Negative faces the bass end, positive faces the treble. Zero bypasses microphone placement. The first pitch anchors the whole stroke."},
+        {"Distance",&InstrumentSettings::micDistance,.2f,3,"%.2f m","Estimated distance from the near end. Greater distance softens the attack and reduces separation."},
+        {"Mic width",&InstrumentSettings::micWidth,0,1,"%.2f","Spread lower and higher notes around the barrel pan. Hard pan still isolates one channel."},
+        {"Room mix",&InstrumentSettings::roomMix,0,1,"%.2f","Add damped reflections to this stroke. Zero leaves the preset's own sound intact."},
+        {"Room size",&InstrumentSettings::roomSize,2,12,"%.1f m","Approximate room span. Larger spaces increase reflection spacing and tail length."},
+        {"Damping",&InstrumentSettings::roomDamping,0,1,"%.2f","Higher absorption softens high reflections and shortens the room tail."},
+        {"Room width",&InstrumentSettings::roomWidth,0,1,"%.2f","Stereo separation of the added reflections. Zero keeps the extra room centered."}
+    };
+    return controls;
 }
 const InstrumentInfo& instrumentInfo(int preset) {return catalog[size_t(std::clamp(preset,0,instrumentCount-1))];}
 std::span<const InstrumentControl> instrumentControls(int preset) {
@@ -205,6 +217,13 @@ const std::vector<InstrumentPatch>& factoryInstruments() {
 
         add("Keys","Concert Grand",Grand);
         {auto& s=add("Keys","Studio Grand",Grand); s.brightness=.68f; s.character=.66f; s.metal=.63f; s.detune=.34f; s.decay=3.6f;}
+        {auto& s=add("Keys","Treble End Grand",Grand); s.brightness=.68f; s.character=.66f; s.metal=.63f; s.detune=.34f; s.decay=3.6f;s.micSide=1;}
+        {
+            auto& s=add("Keys","C3 Study",Grand);
+            s.micSide=1;s.roomMix=.38f;s.roomSize=2.8f;s.roomDamping=.65f;s.roomWidth=.7f;
+            s.brightness=.66f;s.character=.62f;s.metal=.52f;s.noise=.05f;s.punch=.68f;
+            s.detune=.45f;s.decay=2.2f;s.spread=.028f;s.vibrato=.24f;
+        }
         {auto& s=add("Keys","Warm Grand",Grand); s.brightness=.42f; s.character=.32f; s.metal=.71f; s.vibrato=.28f;}
         {auto& s=add("Keys","Bright Grand",Grand); s.brightness=.94f; s.character=.94f; s.detune=.36f; s.noise=.18f;}
         {auto& s=add("Keys","Intimate Grand",Grand); s.brightness=.54f; s.noise=.24f; s.spread=.009f; s.metal=.33f; s.decay=2.9f;}

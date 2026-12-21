@@ -72,9 +72,10 @@ Spectrogram replayStrokeOperation(const StrokeOperation& node,const std::vector<
         if(a.empty() || a.size()%14) throw std::runtime_error("Invalid stroke brush path.");
         for(size_t i=0;i<a.size();i+=14) {if(control) control->checkpoint();stamp(i);}break;
     case StrokeOp::Instrument: {
-        if(a.size()<24 || (a.size()-21)%3) throw std::runtime_error("Invalid instrument gesture.");
-        InstrumentSettings p;p.preset=int(a[0]);p.attack=float(a[1]);p.release=float(a[2]);p.brightness=float(a[3]);p.decay=float(a[4]);p.punch=float(a[5]);p.click=float(a[6]);p.noise=float(a[7]);p.metal=float(a[8]);p.spread=float(a[9]);p.character=float(a[10]);p.vibrato=float(a[11]);p.detune=float(a[12]);p.drive=float(a[13]);
-        std::vector<InstrumentPoint> path;for(size_t i=21;i<a.size();i+=3) path.push_back({a[i],a[i+1],float(a[i+2])});
+        InstrumentSettings p;
+        auto end=instrumentPathEnd(a,&p);
+        p.preset=int(a[0]);p.attack=float(a[1]);p.release=float(a[2]);p.brightness=float(a[3]);p.decay=float(a[4]);p.punch=float(a[5]);p.click=float(a[6]);p.noise=float(a[7]);p.metal=float(a[8]);p.spread=float(a[9]);p.character=float(a[10]);p.vibrato=float(a[11]);p.detune=float(a[12]);p.drive=float(a[13]);
+        std::vector<InstrumentPoint> path;for(size_t i=21;i<end;i+=3) path.push_back({a[i],a[i+1],float(a[i+2])});
         paintInstrument(s,path,p,wave(a,14),uint32_t(a[20]));break;
     }
     case StrokeOp::Mode:count(1);s.setDrawingMode(int(a[0]),control);break;

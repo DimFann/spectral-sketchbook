@@ -33,6 +33,7 @@ AudioEngine::AudioEngine() {
                 pendingPreview.reset();
                 lock.unlock();
                 InstrumentPoint note[]={{0,request.hz,.85f},{.65,request.hz,.85f}};
+                resolveMicrophone(request.settings,request.wave,request.hz);
                 auto voice=renderInstrumentVoice(note,request.settings,request.wave);
                 std::vector<float> stereo;
                 stereo.reserve(2*voice.samples.size());

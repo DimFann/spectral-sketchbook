@@ -151,9 +151,8 @@ public:
         auto controls=instrumentControls(settings.preset);
         float width=0;
         for(auto& c:controls) width=std::max(width,ImGui::CalcTextSize(c.label).x);
-        for(size_t i=0;i<controls.size();++i) {
-            if(i==4 && !ImGui::CollapsingHeader("Fine controls")) break;
-            auto& c=controls[i];
+        for(auto& c:recordingControls()) width=std::max(width,ImGui::CalcTextSize(c.label).x);
+        auto slider=[&](const InstrumentControl& c) {
             ImGui::SetNextItemWidth(std::max(40.f,ImGui::GetContentRegionAvail().x-width-12));
             ImGui::SliderFloat(c.label,&(settings.*c.value),c.minimum,c.maximum,c.format,ImGuiSliderFlags_AlwaysClamp);
             if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
@@ -161,6 +160,23 @@ public:
                 settings.*c.value=patches[current].settings.*c.value;
             }
             tip(c.tooltip);
+        };
+        for(size_t i=0;i<controls.size();++i) {
+            if(i==4 && !ImGui::CollapsingHeader("Fine controls")) break;
+            slider(controls[i]);
+        }
+        if(ImGui::CollapsingHeader("Room and recording")) {
+            ImGui::TextDisabled("Bass -     Mic side     + Treble");
+            auto recording=recordingControls();
+            for(auto& c:recording) {
+                bool inactive=(c.value==&InstrumentSettings::micDistance || c.value==&InstrumentSettings::micWidth)?
+                    settings.micSide==0:(c.value!=&InstrumentSettings::micSide && c.value!=&InstrumentSettings::roomMix && settings.roomMix==0);
+                ImGui::BeginDisabled(inactive);
+                slider(c);
+                ImGui::EndDisabled();
+            }
+            if(ImGui::SmallButton("Reset recording"))
+                for(auto& c:recording) settings.*c.value=patches[current].settings.*c.value;
         }
         ImGui::PopStyleVar();
         ImGui::TextDisabled("Barrel shapes tone and pan");
