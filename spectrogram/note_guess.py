@@ -2,6 +2,8 @@
 import argparse
 import base64
 import json
+from io import BytesIO
+from PIL import Image
 from pathlib import Path
 import subprocess
 import sys
@@ -111,6 +113,13 @@ def rank(freq, amp, resolution):
     pair = np.minimum((votes*(orders==2)).max(axis=-1), (votes*(orders==3)).max(axis=-1))
     scores += .85*pair*((closeness>.5).sum(axis=-1)>=3)*(1-np.minimum(1,fundamental*2))
     scores *= 1-.11*(np.arange(-40,41,10)[None,:,None]/40)**2
+    # A bass note can account for several apparent upper notes. Require
+    # evidence outside both the octave and the third harmonic series.
+    strong = (closeness>.63) & (weights>.31) & (orders<=22)
+    count = strong.sum(axis=-1)
+    dense = ((count>=7) & ((strong & (orders%2==1)).sum(axis=-1)>=2)
+             & ((strong & (orders%3!=0)).sum(axis=-1)>=3))
+    scores += dense*(closeness*weights*strong).sum(axis=-1)*.44*(1-np.minimum(1,fundamental*2))
     best = scores.reshape(len(MIDI),-1).argmax(axis=1)
     strengths = scores.reshape(len(MIDI),-1).max(axis=1)
     ids = np.argsort(-strengths)[:5]
@@ -126,13 +135,34 @@ def rank(freq, amp, resolution):
     return result, covered
 
 
+def ridge_growth(mag, frame, following, freq):
+    # Check that energy rises near this attack and stays up across several
+    # frames. Stop at the next attack to avoid borrowing a later note.
+    bins = np.clip(np.rint(freq*3840/RATE).astype(int),1,mag.shape[1]-2)
+    lo, hi = max(0,frame-17), min(frame+21, following)
+    traces = np.maximum.reduce([mag[lo:hi,bins+d] for d in (-1,0,1)])
+    early = traces[:max(0,frame-4-lo)]
+    prior = np.median(early,axis=0) if len(early) else 0.
+    late = traces[min(len(traces)-1,frame-lo+4):]
+    sustained = np.median(late,axis=0)
+    return np.clip((sustained-prior)/np.maximum(traces.max(axis=0),1e-9),0,1)
+
+
 def extract(x, sensitivity=1.):
-    starts, mag = timeline(x,sensitivity)
+    return detect(x, *timeline(x,sensitivity))
+
+
+def detect(x, starts, mag):
     events = []
     for frame, following in zip(starts, starts[1:]+[len(mag)]):
         freq,amp,res = fresh_peaks(x,frame*HOP,following*HOP)
         if not len(freq):
             continue
+        growth = ridge_growth(mag,frame,following,freq)
+        # A hard file boundary spreads existing ridges into new FFT bins.
+        if len(x)-frame*HOP < .065*RATE and not np.any(growth>.35):
+            continue
+        amp = amp*(.24+.76*growth)
         initial = amp.max()
         for slot in range(3):
             candidates, covered = rank(freq,amp,res)
@@ -140,16 +170,26 @@ def extract(x, sensitivity=1.):
             if slot:
                 # Require independent evidence for a simultaneous note.
                 hits = covered & (amp>.10*initial)
+                if not np.any(hits & (growth>.38)):
+                    break
                 if amp.max()<.32*initial or not hits.any() or (hits.sum()<2 and amp.max()<.68*initial):
                     break
                 if any(abs(e['choices'][0]['midi']-top['midi'])<=1
                        for e in events if e['frame']==frame):
                     break
-            events.append(dict(frame=frame, start=round(frame*HOP/RATE,4), choices=candidates,
-                               amplitude=float(amp.max()), peaks=np.round(freq[:6],1).tolist()))
+            main = covered & (amp>.15*initial)
+            review = []
+            if top['weight']<.5:
+                review.append('Split vote')
+            if not np.any(main & (growth>.58)):
+                review.append('Overlapping sustain')
+            if len(x)-frame*HOP < .065*RATE:
+                review.append('Clipped attack')
+            events.append(dict(review=review, frame=frame, start=round(frame*HOP/RATE,4), choices=candidates,
+                               amplitude=float(amp.max()), peaks=np.round(freq[np.argsort(-amp)[:6]],1).tolist()))
             if not covered.any() or covered.all():
                 break
-            freq,amp = freq[~covered],amp[~covered]
+            freq,amp,growth = freq[~covered],amp[~covered],growth[~covered]
     # Estimate audible tails using only the partials of the leading hypothesis.
     # Keep overlapping pitches and stop a repeated key at the next strike.
     maximum = max((e['amplitude'] for e in events),default=1)
@@ -177,8 +217,22 @@ def pcm(x):
     return base64.b64encode(np.clip(np.rint(x*32768), -32768, 32767).astype('<i2').tobytes()).decode()
 
 
+def spectrogram_png(mag):
+    # Use the detector's own time-frequency grid, with log-spaced rows.
+    bins = np.geomspace(4800, 25, 400)*3840/RATE
+    lo = bins.astype(int)
+    values = mag[:, lo]*(1-(bins-lo)) + mag[:, lo+1]*(bins-lo)
+    level = 20*np.log10(np.maximum(values.T/max(values.max(),1e-8),1e-5))
+    palette = np.array([[7,13,26],[22,34,65],[80,67,121],[221,114,89],[255,228,148]])
+    rgb = np.stack([np.interp(level,[-64,-44,-28,-14,0],c) for c in palette.T],axis=-1)
+    out = BytesIO()
+    Image.fromarray(rgb.astype('uint8')).save(out,format='PNG')
+    return base64.b64encode(out.getvalue()).decode()
+
+
 def piano_bank(events, renderer):
-    keys = sorted({c['midi'] for e in events for c in e['choices']})
+    # Provide nearby source keys for freely retuned previews.
+    keys = sorted(set(range(21,109,6)) | {108} | {c['midi'] for e in events for c in e['choices']})
     bank = {}
     with tempfile.TemporaryDirectory() as folder:
         for key in keys:
@@ -192,7 +246,7 @@ def piano_bank(events, renderer):
     return bank
 
 
-def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None):
+def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None, selections=None):
     if not (0 <= start and 0 < duration <= 30 and .1 <= sensitivity <= 5):
         raise ValueError('Choose a nonnegative start, up to 30 seconds and sensitivity from 0.1 to 5.')
     output = Path(output).with_suffix('.html')
@@ -202,7 +256,8 @@ def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None):
     audio = read_audio(source, start, duration)
     if len(audio)<RATE*.05:
         raise ValueError('Select at least 50 ms of audio.')
-    events = extract(audio, sensitivity)
+    starts, mag = timeline(audio, sensitivity)
+    events = detect(audio, starts, mag)
     if not events:
         raise ValueError('No pitched events detected in this interval.')
     data = dict(file=Path(source).name, start=start, duration=len(audio)/RATE, rate=RATE,
@@ -210,7 +265,8 @@ def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None):
                 weightMeaning='Relative support among five candidates, uncalibrated')
     bank = piano_bank(events, renderer) if renderer else {}
     page = Path(__file__).with_name('notes.html').read_text(encoding='utf8')
-    payload = dict(data, reference=pcm(audio), piano=bank)
+    payload = dict(data, reference=pcm(audio), piano=bank,
+                   map=spectrogram_png(mag), selections=selections)
     output.write_text(page.replace('/*PAYLOAD*/', json.dumps(payload).replace('<',r'\u003c')),encoding='utf8')
     report.write_text(json.dumps(data,indent=2), encoding='utf8')
     return output

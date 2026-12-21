@@ -40,6 +40,18 @@ class NoteGuessTests(unittest.TestCase):
         x = sum(self.tone(hz) for hz in (440,660,880))
         self.assertEqual(extract(x[:,None])[0]['choices'][0]['note'], 'A3')
 
+    def test_dense_missing_bass_and_no_spurious_clip_end(self):
+        x = sum(self.tone(36.5*k) for k in (3,4,6,8,9,12,16,20,21))
+        events = extract(x[:,None])
+        self.assertEqual([e['choices'][0]['note'] for e in events], ['D1'])
+
+    def test_overlapping_attack_and_transition(self):
+        for sustain in (True,False):
+            x = self.tone(440)*(sustain | (self.t<.5)) + self.tone(659)*(self.t>.5)
+            events = extract(x[:,None])
+            self.assertEqual([e['choices'][0]['note'] for e in events], ['A4','E5'])
+            self.assertAlmostEqual(events[1]['start'], .5, delta=.03)
+
     def test_listening_page(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp)/'tone.wav'
