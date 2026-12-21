@@ -311,3 +311,22 @@ The three-run five-second 1-2 kHz workload gave these median cold audio times in
 | Triangle | 344.77 | 361.34 | 800.25 | 808.21 |
 | Blend | 491.00 | 500.16 | 1113.59 | 1127.23 |
 | Spectrum | 158.23 | 159.08 | 328.45 | 322.61 |
+
+## Instrument recording controls
+
+Windows Release, before 761d8d8 and after the recording changes in b1502a3. The same five-second 1-2 kHz workload described above ran three times per case with `stroke_performance_bench.exe 3`. The table gives median fresh render times in milliseconds. The application changes leave the Notes and Spectrum render paths alone. Process scheduling and concurrent build activity can affect these short runs, especially the slower cases. Treat the differences as observations.
+
+| Signal | Center before | Center after | Pan before | Pan after |
+| --- | ---: | ---: | ---: | ---: |
+| Sine | 77.8 | 77.6 | 167.6 | 175.0 |
+| Saw | 377.4 | 375.5 | 967.9 | 864.1 |
+| Square | 400.3 | 368.4 | 940.0 | 838.2 |
+| Triangle | 376.2 | 349.6 | 856.9 | 802.5 |
+| Blend | 547.0 | 504.4 | 1155.6 | 1139.5 |
+| Spectrum | 158.9 | 158.7 | 321.8 | 321.6 |
+
+With `stroke_performance_bench.exe 3 piano`, the default grand bass voice measured 12.78 then 12.69 ms. Stereo painting measured 134.93 then 135.48 ms. The treble stroke measured 94.94 then 95.20 ms for stereo painting. The glide measured 136.29 then 145.24 ms. No added room is active on the default grand. These medians alone do not establish the cause of the glide difference.
+
+For an isolated room comparison, run `--preview-score spectrogram/c3_fitted.txt "C3 Study" output.f32 2 "Room mix" 0` and repeat with 0.38. Use a fresh temporary output per run. Alternate order, skip the first pair and take seven measurements per setting. Including process startup, CPU voice rendering, stereo summation and output file I/O, the dry median was 234.8 ms (232.4-243.7) and the room median was 245.3 ms (240.3-275.6) for twelve strokes. This excludes editor cache creation. The 10.5 ms increase for this phrase includes generating the longer tails. It is not audio callback latency.
+
+The Release suite passed all 27 cases, including incremental and full rendering, phase, retained edits, preferences, stroke replacement and stereo reconstruction. CUDA and OpenCL passed on the RTX 5080. No HIP runtime was installed. The room is a shared CPU step after either voice backend. The C3 Study project reopened with both channels identical to the original render.

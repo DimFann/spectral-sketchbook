@@ -17,8 +17,8 @@ td:nth-child(even){color:#ffc785}td:nth-child(odd):not(:first-child){color:#87ef
 </style>
 <small>STUDIO GRAND &nbsp; / &nbsp; 12 STROKES</small>
 <h1>Microphone perspective</h1>
-<p>Switch with keys 1&ndash;6 while the passage loops. Press M to fold down to mono. Start with headphones.</p>
-<nav><button>1 &nbsp; Yamaha</button><button>2 &nbsp; Original fit</button><button>3 &nbsp; Placement</button><button>4 &nbsp; Depth</button><button>5 &nbsp; Both</button><button>6 &nbsp; Treble end</button></nav>
+<p>Switch with keys 1&ndash;8 while the passage loops. Press M to fold down to mono. Start with headphones.</p>
+<nav><button>1 &nbsp; Yamaha</button><button>2 &nbsp; Original fit</button><button>3 &nbsp; Placement</button><button>4 &nbsp; Depth</button><button>5 &nbsp; Both</button><button>6 &nbsp; Treble end</button><button>7 &nbsp; C3 Study</button><button>8 &nbsp; Study dry</button></nav>
 <p id="desc"></p>
 <header><button id="play">Play</button><progress max="2" value="0"></progress><output>0.00 s</output>
 <select aria-label="Passage"><option>Full 2 s</option><option>Opening 0&ndash;0.5 s</option><option>Upper notes 0.5&ndash;2 s</option></select>
@@ -29,14 +29,16 @@ td:nth-child(even){color:#ffc785}td:nth-child(odd):not(:first-child){color:#87ef
 <footer>Full two seconds &middot; Positive balance favors the right channel. More negative side levels indicate a narrower image.</footer>
 <table><thead><tr><th>Band (Hz)</th><th>Yamaha<br>R/L dB</th><th>Take<br>R/L dB</th><th>Yamaha<br>Side/mid dB</th><th>Take<br>Side/mid dB</th></tr></thead><tbody></tbody></table>
 <footer>The table always shows stereo. Each full take is matched to &minus;20 LUFS separately in stereo and mono. The shorter loops keep the same gains.</footer></section>
-<footer>All five synthesized versions use the same Studio Grand pitches, timings and stroke strengths. Placement and depth are controlled per stroke. The recording's microphone position is unknown.</footer>
+<footer>All seven synthesized versions use the same Studio Grand pitches, timings and stroke strengths. Placement and depth are controlled per stroke. The recording's microphone position is unknown.</footer>
 <script>
 const takes=/*TAKES*/, $=s=>document.querySelector(s),buttons=[...document.querySelectorAll('nav button')];
 const notes=['Yamaha C3 recording.','Take 5 from the pitch test. Direct strikes are centered. Room reflections are stereo.',
  'Narrower bass reflections with upper keys moving gently right and spreading out.',
  'A softer strike and more body in the bass. A quicker, more direct attack on the upper keys. Original pan and width.',
  'Combines the change in placement with the change in attack and resonance.',
- 'Photo experiment. The microphone is assumed to be 2.5 ft from the treble end. Lower keys recede slightly left with a softer attack. Reduced resonance approximates a treated room.'];
+ 'Photo experiment. The microphone is assumed to be 2.5 ft from the treble end. Lower keys recede slightly left with a softer attack. Reduced resonance approximates a treated room.',
+ 'C3 Study. Same treble-end position as 6 with adjusted string sustain, hammer and soundboard. Added reflections from a damped room.',
+ 'C3 Study with Room mix at zero. The original soundboard and built-in piano reflections remain.'];
 const bands=[20,150,250,500,800,1200,2000,5000],ranges=[[0,2],[0,.5],[.5,2]];
 let ctx,choice=1,mono=0,voices=[],origin;
 const range=()=>ranges[$('select').selectedIndex];
@@ -105,7 +107,7 @@ $('#mono').onclick=()=>{mono=1-mono;update()};
 $('select').onchange=()=>{if(voices.length)start()};
 document.onkeydown=e=>{
  if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
- if(/^[1-6]$/.test(e.key))buttons[+e.key-1].click();
+ if(/^[1-8]$/.test(e.key))buttons[+e.key-1].click();
  if(e.key.toLowerCase()==='m')$('#mono').click();
 };
 setInterval(()=>{

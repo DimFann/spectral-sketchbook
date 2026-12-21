@@ -51,8 +51,14 @@ if __name__ == '__main__':
                 command.append(mode)
             subprocess.run(command,check=True)
         clips.append(read_audio(stem.with_suffix('.wav'),0,2))
+    study = folder/'c3-study-final'
+    if not study.with_suffix('.wav').exists():
+        subprocess.run([bench,'--score',score,'C3 Study',study,'2'],check=True)
+    clips.append(read_audio(study.with_suffix('.wav'),0,2))
+    from fit_patch import probe
+    clips.append(probe(bench,score,'C3 Study',2,{'Room mix':0}))
     takes = [describe(clip) for clip in clips]
     template = Path(__file__).with_name('seat.html').read_text(encoding='utf8')
-    (folder/'c3-seat.html').write_text(template.replace('/*TAKES*/',json.dumps(takes)),encoding='utf8')
+    (folder/'c3-study.html').write_text(template.replace('/*TAKES*/',json.dumps(takes)),encoding='utf8')
     for take in takes:
         print(take['gain'],take['balance'],take['width'])

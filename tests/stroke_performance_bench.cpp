@@ -206,22 +206,7 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
                     s.noise=.035f+.045f*nearKey;
                     s.attack=.007f-.005f*nearKey;
                 }
-                if(angled) {
-                    // Approximate a view from the treble end, with the keys receding
-                    // left. Map relative distance to existing controls, keeping the
-                    // fitted stroke strengths intact. No second distance gain.
-                    double along=std::clamp(std::log2(note.hz/27.5)*12/87,0.,1.);
-                    auto distance=[](double gap){return std::hypot(.76+.85*gap,.53*gap);};
-                    float proximity=float((distance(1.22)-distance(1.22*(1-along)))/
-                                          (distance(1.22)-distance(0)));
-                    float pan=-.075f+.29f*proximity;
-                    wave.left=.5f*(1-pan);
-                    wave.right=.5f*(1+pan);
-                    s.spread=.003f+.034f*proximity;
-                    s.metal=.61f-.19f*proximity;
-                    s.brightness=.40f+.38f*proximity;
-                    s.attack=.006f-.004f*proximity;
-                }
+                if(angled) s.micSide=1;
                 InstrumentPoint path[]={{note.start,note.hz,note.strength},{note.end,note.hz,note.strength}};
                 if(!paintInstrument(song,path,s,wave,0)) throw std::runtime_error("Could not render stroke.");
             }
@@ -261,7 +246,54 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
     std::cout<<"Verified "<<strokes<<" strokes, "<<std::filesystem::file_size(project)<<" bytes\n";
     return out.good()?0:4;
 }
+// Evaluate settings without rebuilding the editor's retained stroke caches.
+// The winning preset must still pass --score and its save/reopen check.
+int previewScore(int argc,char** argv) {
+    std::ifstream in(argv[2]);
+    if(!in) throw std::runtime_error("Cannot open stroke list.");
+    auto notes=parseScore(std::string(std::istreambuf_iterator<char>(in),{}));
+    auto& all=factoryInstruments();
+    auto patch=std::find_if(all.begin(),all.end(),[&](auto& p){return p.name==argv[3];});
+    if(patch==all.end()) throw std::runtime_error("Unknown preset.");
+    auto settings=patch->settings;
+    for(int i=6;i<argc;i+=2) {
+        bool found=false;
+        float value=std::stof(argv[i+1]);
+        for(auto controls:{instrumentControls(settings.preset),recordingControls()})
+            for(auto& c:controls) if(std::string_view(argv[i])==c.label) {
+                if(!(value>=c.minimum && value<=c.maximum)) throw std::runtime_error("Control out of range.");
+                settings.*c.value=value;
+                found=true;
+            }
+        if(!found) throw std::runtime_error("Unknown control.");
+    }
+    double seconds=std::stod(argv[5]);
+    if(!(seconds>0 && seconds<=120)) throw std::runtime_error("Invalid duration.");
+    int length=int(std::round(seconds*Spectrogram::sampleRate));
+    std::vector<float> mix(2*length);
+    for(auto& n:notes) {
+        InstrumentPoint path[]={{n.start,n.hz,n.strength},{n.end,n.hz,n.strength}};
+        auto s=settings;
+        auto wave=patch->wave;
+        resolveMicrophone(s,wave,n.hz);
+        auto voice=renderInstrumentVoice(path,s,wave);
+        for(int i=0;i<int(voice.samples.size()) && voice.offset+i<length;++i) {
+            float side=voice.side.empty()?0:voice.side[i];
+            auto out=mix.data()+2*(voice.offset+i);
+            out[0]=std::clamp(out[0]+(voice.samples[i]+side)*wave.channelGain(-1),-1.f,1.f);
+            out[1]=std::clamp(out[1]+(voice.samples[i]-side)*wave.channelGain(1),-1.f,1.f);
+        }
+    }
+    if(std::filesystem::exists(argv[4])) throw std::runtime_error("Preview already exists.");
+    std::ofstream out(argv[4],std::ios::binary);
+    out.write(reinterpret_cast<const char*>(mix.data()),mix.size()*sizeof(float));
+    return out?0:4;
+}
 int main(int argc,char** argv) {
+    if(argc>=6 && argc%2==0 && std::string_view(argv[1])=="--preview-score") {
+        try {return previewScore(argc,argv);}
+        catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}
+    }
     if(argc>=5 && argc<=7 && std::string(argv[1])=="--score") {
         try {return pianoTexture(argv[4],argv[2],argv[3],argc>=6?std::stod(argv[5]):0,argc==7?argv[6]:"");}
         catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}
