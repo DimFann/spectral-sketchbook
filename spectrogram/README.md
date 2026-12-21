@@ -78,3 +78,21 @@ The original two-band adjustment reduced integrated loudness by 0.04 LU in the o
 Run `python spectrogram/c3_mixer.py` from the repository root after building the Windows Release benchmark. The generator uses the C3 transcription, reference clip and v4 preview. It renders each of the eight opening strokes separately using Studio Grand, validates the sum against v4 to within one PCM unit per stem and packages one second of stereo per track in [the offline mixer](../test_samples/c3-mixer.html).
 
 Press Play and switch with 1 (recording), 2 (unchanged v4 levels with D3 muted) or 3 (your mix). Each slider adjusts the entire stroke in 0.5 dB steps, including its harmonics. Moving a slider unmutes its stroke. Solo is temporary and leaves the readout alone. Reset restores the D3 omission. All sources use a common 8 dB trim and 4 ms loop-edge fades. No automatic gain matching is applied. Browser storage remembers the mix where supported. Copy readout or Save text records your mix independently of which comparison is playing. The gains describe changes after synthesis and do not directly specify stylus strengths.
+
+## Note Guess
+
+Run [NoteGuess.exe](../build/Release/NoteGuess.exe) or `python spectrogram/note_guess.py` to pick a recording, start time and duration (up to 30 seconds). The same input formats as Spectrogram work. Choose an unused output name. The offline HTML contains the reference excerpt and optional piano previews. The adjacent JSON contains the measurements. Keep the HTML private for sensitive recordings.
+
+Each event has five pitch candidates. Use the arrows to move and 1 through 5 to compare the recording with a candidate. Press 0 to omit the event. R plays the reference, T plays your selections and C plays both in sequence. Solo and Attack isolate the selected synthesized note. The reference retains nearby notes and any other sounds. Nearby notes and Full clip include your other selections. The clip stays at its original pitch and speed.
+
+Copy results before reloading. Save stroke list exports start and end in seconds relative to the excerpt, Hz and strength capped at 1. The pitch guide uses simple tones. Studio Grand previews use individually rendered stroke notes, each at a fixed initial strength with gain adjustments, slight retuning and estimated cutoffs. The previews are limited to two seconds per note. Rendering the saved list in Sketchbook can sound different.
+
+The detector measures spectral increases every 5 ms, compares rising peaks to tuned harmonic series from A0 through C8 and searches the remaining peaks for up to two more simultaneous notes. The five percentages are softmax weights relative to the best score among the five. They cannot estimate the probability of a false detection. Overlapping harmonics can suggest an extra key or a different octave. Estimated ends track the leading candidate and are shared by all five choices. Pedal, noise, very short fragments and repeated attacks within 50 ms can confuse the detector.
+
+Run from the repository root. Omit the renderer argument for the pitch guide alone. Increase sensitivity above 1 for softer attacks or reduce it to suppress extra detections.
+
+```powershell
+python spectrogram/note_guess.py test_samples/yamaca-c3.wav --start 0 --duration 2 --sensitivity 1 --renderer build/Release/stroke_performance_bench.exe -o test_samples/c3-note-test.html
+python spectrogram/test_note_guess.py
+python -m PyInstaller --onefile --windowed --distpath build/Release --workpath build/scope-work --specpath build --add-data "../spectrogram/notes.html:." --name NoteGuess spectrogram/note_guess.py
+```

@@ -1,0 +1,277 @@
+"""Offline onset detection, polyphonic pitch ranking and listening page."""
+import argparse
+import base64
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+from scope import RATE, read_audio
+
+HOP = 240
+MIDI = np.arange(21, 109)
+PITCH = 440 * 2.**((MIDI-69)/12)
+
+
+def name(midi):
+    return 'C C# D D# E F F# G G# A A# B'.split()[midi%12]+str(midi//12-1)
+
+
+def spectrum(samples, size):
+    taper = np.hanning(len(samples)).astype('f')
+    ft = np.fft.rfft(samples*taper[:, None], size, axis=0)
+    return np.sqrt(np.mean(abs(ft)**2, axis=1)) * (2/max(taper.sum(), 1))
+
+
+def timeline(x, sensitivity):
+    # Transient detection uses a shorter window than pitch tracking.
+    window = 3840
+    padded = np.pad(x, ((window//2, window//2), (0, 0)))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, window, axis=0)[::HOP]
+    frames = frames[:(len(x)+HOP-1)//HOP]
+    taper = np.hanning(window).astype('f')
+    rows = []
+    for k in range(0, len(frames), 64):
+        ft = np.fft.rfft(frames[k:k+64]*taper, axis=2)
+        rows.append(np.sqrt(np.mean(abs(ft[:, :, :640])**2, axis=1))*(2/taper.sum()))
+    mag = np.concatenate(rows)
+    env = np.pad(abs(x).max(axis=1), (0, len(mag)*HOP-len(x))).reshape(-1,HOP).max(axis=1)
+    if env.max()<1e-5:
+        return [], mag
+    first = int(np.flatnonzero(env>=.022*env.max())[0])
+    compressed = np.log1p(mag/max(mag.max()*.005, 1e-7))
+    rise = np.maximum(0,compressed[4:]-compressed[:-4]).sum(axis=1)
+    flux = np.pad(rise, (2,2))
+    # Use local prominence so a single loud attack doesn't hide soft repeats.
+    threshold = max(.013*flux.max(), .42*np.median(flux))/sensitivity
+    peaks = np.flatnonzero((flux[1:-1]>flux[:-2]) & (flux[1:-1]>=flux[2:]))+1
+    selected = [first]
+    for i in sorted(peaks, key=lambda k:-flux[k]):
+        if i <= first+7 or i >= len(mag)-3 or any(abs(i-j)<10 for j in selected):
+            continue
+        local = flux[max(0,i-28):i+29]
+        base = max(flux[max(0,i-13):i].min(),flux[i+1:i+14].min())
+        if flux[i]-base < max(threshold, .75*np.median(local)/sensitivity):
+            continue
+        if env[i:i+6].max() < .012*env.max():
+            continue
+        if env[i]<.005*env.max():
+            i += int(np.argmax(env[i:i+6]>.005*env.max()))
+        selected.append(int(i))
+    return sorted(selected), mag
+
+
+def fresh_peaks(x, start, stop):
+    length = min(6240, max(3360,stop-start), len(x)-start)
+    # Pad before a truncated last strike to retain its short attack.
+    lo = max(0,start-min(480, length//6))
+    post = x[lo:min(len(x), start+length)]
+    size = 16384
+    after = spectrum(post, size)
+    before = spectrum(x[max(0,lo-4800):lo],size) if lo>=1200 else np.zeros_like(after)
+    peaks = np.flatnonzero((after[1:-1]>after[:-2]) & (after[1:-1]>=after[2:]))+1
+    peaks = peaks[(peaks>=8) & (peaks<3000)]
+    if len(peaks)==0:
+        return [], [], []
+    # Ignore a ringing partial when little new energy arrived nearby.
+    radius = max(2, round(size/len(post)*.65))
+    old = np.maximum.reduce([before[np.clip(peaks+i,0,len(before)-1)] for i in range(-radius,radius+1)])
+    history = 9600 if np.max(before)>.01*after.max() else 0
+    for end in range(lo-1920, max(4799,lo-history), -1920):
+        past = spectrum(x[end-4800:end],size)
+        old = np.maximum(old, .94*past[peaks])
+    amp = after[peaks]
+    attack = np.maximum(amp-old,0)
+    keep = attack > max(.025*attack.max(),(.12 if length<2400 else .025)*amp.max(),1e-6)
+    peaks, attack = peaks[keep], attack[keep]
+    l,m,r = [np.log(np.maximum(1e-10, after[peaks+i])) for i in (-1,0,1)]
+    shift = .5*(l-r)/np.minimum(l+r-2*m,-1e-8)
+    freq = (peaks+shift)*RATE/size
+    order = np.argsort(-attack)[:36]
+    return freq[order], attack[order], RATE/len(post)
+
+
+def rank(freq, amp, resolution):
+    # Match observed peaks to one harmonic family at a time. Allow modest
+    # tuning deviations and string stiffness. Keep one result per piano key.
+    tuning = 2**(np.arange(-40,41,10)/1200)
+    bases = PITCH[:,None,None,None]*tuning[None,:,None,None]
+    orders = np.maximum(1,np.rint(freq/bases))
+    stretch = np.array([0.,.00015])[None,None,:,None]
+    predicted = orders*bases*np.sqrt(1+stretch*(orders**2-1))
+    spread = np.maximum(resolution*.29, freq*.003)
+    closeness = np.exp(-.5*((freq-predicted)/spread)**2)*(orders<=24)
+    # Prevent a single sinusoid from promoting every subharmonic equally.
+    weights = (amp/amp.max())**.62
+    votes = closeness*weights/np.sqrt(orders)
+    fundamental = (votes*(orders==1)).max(axis=-1)
+    scores = votes.sum(axis=-1)*(.72+.28*np.minimum(1,fundamental*2))
+    pair = np.minimum((votes*(orders==2)).max(axis=-1), (votes*(orders==3)).max(axis=-1))
+    scores += .85*pair*((closeness>.5).sum(axis=-1)>=3)*(1-np.minimum(1,fundamental*2))
+    scores *= 1-.11*(np.arange(-40,41,10)[None,:,None]/40)**2
+    best = scores.reshape(len(MIDI),-1).argmax(axis=1)
+    strengths = scores.reshape(len(MIDI),-1).max(axis=1)
+    ids = np.argsort(-strengths)[:5]
+    relative = np.exp(5*(strengths[ids]/max(strengths[ids[0]],1e-8)-1))
+    relative /= relative.sum()
+    result = []
+    for k,prob in zip(ids,relative):
+        ti = int(best[k])//2
+        result.append(dict(note=name(int(MIDI[k])), midi=int(MIDI[k]), hz=round(float(bases[k,ti,0,0]),2),
+                           weight=round(float(prob),5)))
+    ti,si = divmod(int(best[ids[0]]),2)
+    covered = closeness[ids[0],ti,si]>.16
+    return result, covered
+
+
+def extract(x, sensitivity=1.):
+    starts, mag = timeline(x,sensitivity)
+    events = []
+    for frame, following in zip(starts, starts[1:]+[len(mag)]):
+        freq,amp,res = fresh_peaks(x,frame*HOP,following*HOP)
+        if not len(freq):
+            continue
+        initial = amp.max()
+        for slot in range(3):
+            candidates, covered = rank(freq,amp,res)
+            top = candidates[0]
+            if slot:
+                # Require independent evidence for a simultaneous note.
+                hits = covered & (amp>.10*initial)
+                if amp.max()<.32*initial or not hits.any() or (hits.sum()<2 and amp.max()<.68*initial):
+                    break
+                if any(abs(e['choices'][0]['midi']-top['midi'])<=1
+                       for e in events if e['frame']==frame):
+                    break
+            events.append(dict(frame=frame, start=round(frame*HOP/RATE,4), choices=candidates,
+                               amplitude=float(amp.max()), peaks=np.round(freq[:6],1).tolist()))
+            if not covered.any() or covered.all():
+                break
+            freq,amp = freq[~covered],amp[~covered]
+    # Estimate audible tails using only the partials of the leading hypothesis.
+    # Keep overlapping pitches and stop a repeated key at the next strike.
+    maximum = max((e['amplitude'] for e in events),default=1)
+    for i,e in enumerate(events):
+        frame = e.pop('frame')
+        hz = e['choices'][0]['hz']
+        bins = np.rint(hz*np.arange(1,5)*3840/RATE).astype(int)
+        bins = bins[bins<mag.shape[1]-1]
+        partials = np.maximum.reduce([mag[:,bins+d] for d in (-1,0,1)])
+        energy = np.linalg.norm(partials/np.sqrt(np.arange(1,len(bins)+1)),axis=1)
+        peak = energy[frame:frame+25].max()
+        limit = next((r['frame'] for r in events[i+1:] if r['choices'][0]['midi']==e['choices'][0]['midi']), len(mag))
+        end = limit
+        for j in range(frame+14,limit,2):
+            if energy[j:j+12].max()<.23*peak:
+                end = j
+                break
+        e['end'] = round(min(len(x)/RATE, end*HOP/RATE),4)
+        e['strength'] = round(.24+.46*np.sqrt(e.pop('amplitude')/maximum),3)
+        e['edge'] = bool(len(x)-frame*HOP < .065*RATE)
+    return events
+
+
+def pcm(x):
+    return base64.b64encode(np.clip(np.rint(x*32768), -32768, 32767).astype('<i2').tobytes()).decode()
+
+
+def piano_bank(events, renderer):
+    keys = sorted({c['midi'] for e in events for c in e['choices']})
+    bank = {}
+    with tempfile.TemporaryDirectory() as folder:
+        for key in keys:
+            stem = Path(folder)/str(key)
+            score = stem.with_suffix('.txt')
+            score.write_text(f'0 2 {440*2**((key-69)/12):.5f} 0.55\n')
+            subprocess.run([renderer, '--score', score, 'Studio Grand', stem, '2'],
+                           capture_output=True, check=True,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            bank[key] = pcm(read_audio(stem.with_suffix('.wav'), 0, 2).mean(axis=1))
+    return bank
+
+
+def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None):
+    if not (0 <= start and 0 < duration <= 30 and .1 <= sensitivity <= 5):
+        raise ValueError('Choose a nonnegative start, up to 30 seconds and sensitivity from 0.1 to 5.')
+    output = Path(output).with_suffix('.html')
+    report = output.with_suffix('.json')
+    if output.exists() or report.exists():
+        raise FileExistsError('Choose a new name for the HTML and JSON files.')
+    audio = read_audio(source, start, duration)
+    if len(audio)<RATE*.05:
+        raise ValueError('Select at least 50 ms of audio.')
+    events = extract(audio, sensitivity)
+    if not events:
+        raise ValueError('No pitched events detected in this interval.')
+    data = dict(file=Path(source).name, start=start, duration=len(audio)/RATE, rate=RATE,
+                channels=audio.shape[1], sensitivity=sensitivity, events=events,
+                weightMeaning='Relative support among five candidates, uncalibrated')
+    bank = piano_bank(events, renderer) if renderer else {}
+    page = Path(__file__).with_name('notes.html').read_text(encoding='utf8')
+    payload = dict(data, reference=pcm(audio), piano=bank)
+    output.write_text(page.replace('/*PAYLOAD*/', json.dumps(payload).replace('<',r'\u003c')),encoding='utf8')
+    report.write_text(json.dumps(data,indent=2), encoding='utf8')
+    return output
+
+
+def gui():
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
+    from concurrent.futures import ThreadPoolExecutor
+    import webbrowser
+
+    root = tk.Tk()
+    root.withdraw()
+    source = filedialog.askopenfilename(title='Choose a recording')
+    if not source:
+        return
+    start = simpledialog.askfloat('Note Guess','Start in seconds',initialvalue=0,minvalue=0)
+    if start is None:
+        return
+    duration = simpledialog.askfloat('Note Guess','Duration in seconds',initialvalue=2,minvalue=.05,maxvalue=30)
+    if duration is None:
+        return
+    output = filedialog.asksaveasfilename(title='New listening test',defaultextension='.html',
+                                          filetypes=[('Listening test','*.html')])
+    if not output:
+        return
+    renderer = Path(sys.executable).with_name('stroke_performance_bench.exe') if getattr(
+        sys,'frozen',False) else Path('build/Release/stroke_performance_bench.exe')
+    if not renderer.exists() or not messagebox.askyesno('Note Guess','Include Studio Grand previews? This takes longer.'):
+        renderer = None
+    root.title('Note Guess')
+    ttk.Label(root,text='Finding notes and preparing previews...',padding=16).pack()
+    bar = ttk.Progressbar(root,mode='indeterminate')
+    bar.pack(fill='x')
+    bar.start()
+    root.deiconify()
+    with ThreadPoolExecutor(1) as worker:
+        job = worker.submit(generate, source, output, start, duration, renderer=renderer)
+
+        def poll():
+            if not job.done():
+                root.after(100,poll)
+                return
+            try:
+                webbrowser.open(job.result().resolve().as_uri())
+            except Exception as error:
+                messagebox.showerror('Note Guess',str(error))
+            root.destroy()
+        root.after(100,poll)
+        root.mainloop()
+
+
+if __name__ == '__main__':
+    if len(sys.argv)==1:
+        gui()
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('source')
+        parser.add_argument('-o','--output',required=True)
+        parser.add_argument('--start',type=float,default=0)
+        parser.add_argument('--duration',type=float,default=2)
+        parser.add_argument('--sensitivity',type=float,default=1)
+        parser.add_argument('--renderer',help='Optional stroke_performance_bench executable for Studio Grand')
+        generate(**vars(parser.parse_args()))

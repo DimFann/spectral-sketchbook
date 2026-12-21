@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Note Guess | Listening test</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1060px;padding:3vh 20px;background:#0b111b;color:#e9eff8;font:15px/1.5 system-ui;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0}h1{font-size:26px;letter-spacing:-1px}h2{font-size:19px}small,p,span{color:#a6b7cc;font-size:13px}
+header,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.push{margin-left:auto}
+section{background:#121e2e;padding:18px;margin:15px 0;border:1px solid #243349;border-radius:14px}
+button,select,textarea{background:#1c2b40;border:1px solid #33465f;padding:9px 13px;border-radius:7px;color:inherit;font:inherit}
+button,select{cursor:pointer}button:hover{background:#2b405c}button[aria-pressed=true]{background:#153f43;color:#80efcf;border-color:#59dfba}
+button strong{display:block;font-size:23px}button small{display:block;font-size:12px}
+#events{display:grid;grid-template-columns:repeat(auto-fit,minmax(65px,1fr));gap:5px;margin-top:12px;max-height:190px;overflow:auto}
+#events button{padding:7px 2px}#choices{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:14px 0}
+#choices button{padding:10px 4px}#choices i{display:block;height:3px;background:#70dfc3;margin:8px 0 0 6%;width:var(--score)}
+#compare,#copy{background:#80e8cc;color:#082d27;font-weight:650}#ref{color:#ffd18e}#status{color:#ffcb84}
+input{accent-color:#80e8cc;vertical-align:middle}textarea{font:13px/1.6 monospace;width:100%;margin-top:10px;resize:vertical}
+#playback{margin:18px 0 9px;padding-top:16px;border-top:1px solid #304056}label{font-size:14px}
+@media(max-width:750px){#choices{grid-template-columns:repeat(3,1fr)}body{padding:12px}section{padding:12px}}
+</style>
+<header><h1>Note Guess</h1><span id="file"></span><span class="push" id="count"></span></header>
+<section>
+<div class="row"><h2>Detected notes</h2><span>Start times in ms &middot; matching times may form a chord</span>
+<button class="push" id="prev" aria-label="Previous note">&larr;</button><button id="next" aria-label="Next note">&rarr;</button></div>
+<div id="events"></div>
+</section>
+<section>
+<div class="row"><h2 id="title"></h2><span id="tail"></span><select class="push" id="voice" aria-label="Preview sound"><option value="tone">Pitch guide</option></select></div>
+<div id="choices"></div>
+<p id="peaks"></p>
+<p>Percentages show relative support within these five guesses. They are uncalibrated. Choose 0 to omit a possible overtone.</p>
+<div class="row" id="playback"><select id="scope" aria-label="Listening range"><option value="solo">Solo note</option><option value="attack">Attack (120 ms)</option><option value="context">Nearby notes</option><option value="all">Full clip</option></select>
+<button id="ref">Reference R</button><button id="take">My take T</button><button id="compare">Compare C</button><button id="stop">Stop</button>
+<label><input type="checkbox" id="loop"> Repeat</label><span id="status" role="status"></span></div>
+<div class="row"><span>Pick 1&ndash;5 to hear the reference, then your choice. Use arrows to move.</span>
+<label class="push">Note level <input id="level" type="range" min="-24" max="6" step=".5" value="0"> <output id="db"></output></label></div>
+<p id="hint"></p><p>The reference always includes overlapping sounds. Short clips end with silence. Selections reset on reload.</p>
+</section>
+<div class="row"><h2>Your selections</h2><button class="push" id="reset">Reset all</button><button id="save">Save stroke list</button><button id="copy">Copy results</button></div>
+<textarea aria-label="Selections" id="readout" readonly rows="4"></textarea>
+<script>
+const data=/*PAYLOAD*/;
+const $=id=>document.getElementById(id), events=data.events, rate=data.rate, ms=t=>Math.round(t*1000);
+let index=0,ctx,source,serial=0,settings,ref;
+const bank=new Map();
+function decode(b64){
+ const bytes=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+ return Float32Array.from(new Int16Array(bytes.buffer),x=>x/32768);
+}
+$('file').textContent=data.file+'  /  '+data.start+' to '+(data.start+data.duration).toFixed(3)+' s';
+$('count').textContent=events.length+' notes at '+new Set(events.map(e=>e.start)).size+' attack times';
+if(Object.keys(data.piano).length)$('voice').add(new Option('Studio Grand','piano',true,true));
+function button(parent,html,active,fn){
+ const b=document.createElement('button');b.innerHTML=html;b.setAttribute('aria-pressed',active);
+ b.onclick=fn;$(parent).append(b);return b;
+}
+const choice=i=>events[i].choices[settings[i].pick];
+function readout(){
+ $('db').value=settings[index].db.toFixed(1)+' dB';
+ $('readout').value='Note Guess | '+$('file').textContent+' | '+$('voice').selectedOptions[0].text+
+ '\n'+events.map((e,i)=>'#'+(i+1)+'@'+ms(e.start)+'ms '+(choice(i)?choice(i).note+' ('+choice(i).hz+' Hz, rank '+(1+settings[i].pick)+', '+settings[i].db+' dB)':'OFF')).join(' | ');
+}
+function render(){
+ const e=events[index],s=settings[index];
+ $('events').replaceChildren();$('choices').replaceChildren();
+ events.forEach((item,i)=>button('events',(choice(i)?.note||'Off')+'<small>'+ms(item.start)+'</small>',i===index,()=>select(i)));
+ $('title').textContent='Note '+(index+1)+'  /  '+ms(e.start)+' ms';
+ $('tail').textContent=e.edge?'Short fragment at clip boundary':'Estimated end '+ms(e.end)+' ms';
+ $('peaks').textContent='Strongest rising peaks in this group  '+e.peaks.join(', ')+' Hz';
+ e.choices.forEach((c,i)=>button('choices','<small>'+(i+1)+' &middot; '+(100*c.weight).toFixed(1)+'%</small><strong>'+c.note+'</strong><small>'+c.hz+' Hz</small><i style="--score:'+88*c.weight+'%"></i>',s.pick===i,()=>pick(i)));
+ button('choices','<small>0</small><strong>Off</strong><small>No note</small>',s.pick===-1,()=>pick(-1));
+ $('level').value=s.db;$('level').disabled=s.pick<0;
+ $('hint').textContent=$('voice').value==='piano'?'Studio Grand uses individual stroke previews with estimated tails, up to 2 s.':'The pitch guide plays a simple tone to help separate pitch from piano timbre.';
+ readout();
+}
+function select(i){stop();index=(i+events.length)%events.length;render();$('events').children[index].scrollIntoView({block:'nearest'})}
+function pick(i){settings[index].pick=i;render();play('compare')}
+function stop(){
+ serial++;
+ if(source){source.stop();source=null}
+ $('status').textContent='';
+}
+function mix(start,len,solo){
+ const out=new Float32Array(len);
+ events.forEach((e,i)=>{
+  const c=choice(i);
+  if(!c||(solo&&index!==i))return;
+  const offset=Math.round((e.start-start)*rate),n=solo?len-offset:Math.round((e.end-e.start)*rate);
+  if(offset>=len||offset+n<=0)return;
+  const gain=strength(i);
+  let sample,speed=1;
+  if($('voice').value==='piano'){
+   if(!bank.has(c.midi))bank.set(c.midi,decode(data.piano[c.midi]));
+   sample=bank.get(c.midi);speed=c.hz/(440*2**((c.midi-69)/12));
+  }
+  const end=sample?Math.min(n,Math.floor((sample.length-1)/speed)):n;
+  for(let j=Math.max(0,-offset);j<Math.min(end,len-offset);j++){
+   const t=j/rate,p=2*Math.PI*c.hz*t,k=j*speed,b=Math.floor(k);
+   const v=sample?(sample[b]+(k-b)*(sample[b+1]-sample[b]))/.55:
+    .31*Math.min(1,t*160)*Math.exp(-2*t)*(Math.sin(p)+.2*Math.sin(2*p));
+   out[offset+j]+=v*gain*Math.min(1,(end-j)/(.05*rate));
+  }
+ });
+ return out;
+}
+async function play(mode){
+ stop();const ticket=serial;
+ ctx??=new AudioContext();await ctx.resume();if(ticket!==serial)return;
+ ref??=decode(data.reference);
+ const e=events[index],scope=$('scope').value,all=scope==='all',solo=scope==='solo'||scope==='attack';
+ const start=all?0:Math.max(0,e.start-(solo ? .055 : .22));
+ const len=Math.round(rate*(all?data.duration:e.start-start+(scope==='attack' ? .12 : solo ? .42 : .55)));
+ const gap=Math.round(rate*.18),both=mode==='compare',offset=both?len+gap:0;
+ const buffer=ctx.createBuffer(data.channels,offset+len+gap,rate);
+ const take=mode==='ref'?null:mix(start,len,solo);
+ let peak=1;
+ if(take)for(const v of take)peak=Math.max(peak,Math.abs(v));
+ const pos=Math.round(start*rate),available=Math.min(len,ref.length/data.channels-pos);
+ for(let ch=0;ch<data.channels;ch++){
+  const dst=buffer.getChannelData(ch);
+  for(let j=0;j<len;j++){
+   const fade=n=>.8*Math.min(1,j/96,(n-j)/360)/peak;
+   if(mode!=='take'&&j<available)dst[j]=ref[(pos+j)*data.channels+ch]*fade(available);
+   if(take)dst[offset+j]=take[j]*fade(len);
+  }
+ }
+ source=ctx.createBufferSource();source.buffer=buffer;source.loop=$('loop').checked;
+ source.connect(ctx.destination);const zero=ctx.currentTime;source.start(zero);
+ source.onended=()=>{if(ticket===serial)stop()};
+ function tick(){
+  if(ticket!==serial)return;
+  const t=(ctx.currentTime-zero)%buffer.duration;
+  $('status').textContent=(mode==='take'||(both&&t>=offset/rate))?(solo&&!choice(index)?'Omitted':'My take'):'Reference';
+  requestAnimationFrame(tick);
+ }
+ tick();
+}
+$('prev').onclick=()=>select(index-1);$('next').onclick=()=>select(index+1);
+$('level').oninput=()=>{settings[index].db=+$('level').value;readout()};
+$('level').onchange=()=>play('compare');
+$('voice').onchange=$('scope').onchange=()=>{stop();render()};
+$('loop').onchange=()=>{if(source)source.loop=$('loop').checked};
+for(const m of ['ref','take','compare'])$(m).onclick=()=>play(m);
+$('stop').onclick=stop;
+$('reset').onclick=()=>{settings=events.map(()=>({pick:0,db:0}));select(0)};
+$('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText($('readout').value);$('status').textContent='Copied'}
+ catch{$('readout').select();document.execCommand('copy')}
+};
+function strength(i){return Math.min(1,events[i].strength*10**(settings[i].db/20))}
+function score(){
+ return events.map((e,i)=>choice(i)?[e.start,e.end,choice(i).hz,strength(i).toFixed(4)].join(' ')+'\n':'').join('');
+}
+$('save').onclick=()=>{
+ const a=document.createElement('a');a.download='selected-notes.txt';a.href=URL.createObjectURL(new Blob([score()],{type:'text/plain'}));
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+document.onkeydown=e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey||e.repeat||['TEXTAREA','SELECT'].includes(e.target.tagName))return;
+ if(/^[0-5]$/.test(e.key))pick(+e.key-1);
+ const id={r:'ref',t:'take',c:'compare',escape:'stop',arrowleft:'prev',arrowright:'next'}[e.key.toLowerCase()];
+ if(id&&!(e.target.id==='level'&&e.key.startsWith('Arrow'))){e.preventDefault();$(id).click()}
+};
+$('reset').click();
+</script></html>

@@ -1,0 +1,59 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+import wave
+
+import numpy as np
+
+from note_guess import RATE, extract, generate
+
+
+class NoteGuessTests(unittest.TestCase):
+    t = np.arange(RATE)/RATE
+
+    def tone(self, hz):
+        return np.sin(2*np.pi*hz*self.t).astype('f')
+
+    def test_silence(self):
+        self.assertEqual(extract(np.zeros((RATE, 1))), [])
+
+    def test_stereo_repeats(self):
+        t = self.t
+        y = self.tone(440)*(((t>.1)&(t<.4))|(t>.6))
+        events = extract(np.column_stack((y, -y)))
+        self.assertEqual(len(events), 2)
+        for event, onset in zip(events, [.1,.6]):
+            self.assertAlmostEqual(event['start'], onset, delta=.015)
+            self.assertGreater(event['end'], event['start'])
+            choices = event['choices']
+            self.assertEqual(choices[0]['note'], 'A4')
+            self.assertEqual(len({c['note'] for c in choices}), 5)
+            self.assertAlmostEqual(sum(c['weight'] for c in choices), 1, places=4)
+
+    def test_chord(self):
+        x = sum(self.tone(hz) for hz in (261.63,329.63,392))
+        events = extract(x[:,None])
+        self.assertEqual({e['choices'][0]['note'] for e in events}, {'C4','E4','G4'})
+
+    def test_missing_fundamental(self):
+        x = sum(self.tone(hz) for hz in (440,660,880))
+        self.assertEqual(extract(x[:,None])[0]['choices'][0]['note'], 'A3')
+
+    def test_listening_page(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp)/'tone.wav'
+            with wave.open(str(source),'wb') as wav:
+                wav.setparams((1,2,RATE,0,'NONE',''))
+                wav.writeframes((self.tone(440)*10000).astype('<i2').tobytes())
+            page = generate(source, source.with_suffix('.html'), .1, .5)
+            report = json.loads(page.with_suffix('.json').read_text())
+            self.assertEqual(report['duration'], .5)
+            self.assertEqual(report['events'][0]['choices'][0]['note'], 'A4')
+            self.assertNotIn('/*PAYLOAD*/', page.read_text(encoding='utf8'))
+            with self.assertRaises(FileExistsError):
+                generate(source, page)
+
+
+if __name__ == '__main__':
+    unittest.main()
