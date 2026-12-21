@@ -56,12 +56,13 @@ lower = adjust(522, [(0,-10),(2,-10),(2.1,0),(5.4,0),(5.5,-6),(6.6,-6),(6.7,0)])
 upper = adjust(586, [(0,7),(2,7),(2.1,0),(5.4,0),(5.5,6),(5.8,6),
                      (5.94,-5),(6.23,-5),(6.34,-7),(6.6,-7),(6.7,0)])
 examples = [ref, synth, synth+lower, synth+upper, synth+lower+upper]
-levels = np.stack([measure(x) for x in examples])
-print('Mean band power (dBFS), columns', bands)
-for a,b in [(0,2),(5.5,6.6),(5.5,5.85),(5.85,6.25),(6.25,6.6)]:
-    inside = (centers-n//2>=round(a*RATE)) & (centers+n//2<=round(b*RATE))
-    print(a,b, np.round(db(levels[:,inside].mean(axis=1)),1))
-template = Path(__file__).with_name('balance.html').read_text(encoding='utf8')
-page = template.replace('/*LEVELS*/',json.dumps(db(levels).round(2).tolist()))
-page = page.replace('/*WAVS*/',json.dumps([encode(x) for x in examples]))
-(folder/'c3-balance.html').write_text(page, encoding='utf8')
+if __name__ == '__main__':
+    levels = np.stack([measure(x) for x in examples])
+    print('Mean band power (dBFS), columns', bands)
+    for a,b in [(0,2),(5.5,6.6),(5.5,5.85),(5.85,6.25),(6.25,6.6)]:
+        inside = (centers-n//2>=round(a*RATE)) & (centers+n//2<=round(b*RATE))
+        print(a,b, np.round(db(levels[:,inside].mean(axis=1)),1))
+    template = Path(__file__).with_name('balance.html').read_text(encoding='utf8')
+    page = template.replace('/*LEVELS*/',json.dumps(db(levels).round(2).tolist()))
+    page = page.replace('/*WAVS*/',json.dumps([encode(x) for x in examples]))
+    (folder/'c3-balance.html').write_text(page, encoding='utf8')

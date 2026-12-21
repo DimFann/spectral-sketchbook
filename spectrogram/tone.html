@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio Grand | Matched listening</title>
+<style>
+*{box-sizing:border-box}body{margin:4vh auto;padding:0 4vw;max-width:1050px;background:#101520;color:#f4f3ed;font:16px/1.45 "Segoe UI",sans-serif}
+small{letter-spacing:.14em;font-weight:600;color:#86ccbf}h1{letter-spacing:-.04em;line-height:1.1;margin:12px 0;font-size:clamp(30px,4vw,43px)}
+p,footer{color:#bcc7d8;margin:12px 0 18px}nav,header{display:flex;gap:9px;align-items:center;flex-wrap:wrap}nav{margin:10px 0}
+button{border:1px solid #42516c;color:#dee6f2;background:#1b2536;font:inherit;padding:10px 13px;border-radius:8px;cursor:pointer;flex:auto}
+button:hover,button:focus-visible{border-color:#efd59d}button[aria-pressed=true]{background:#304e54;color:white;border-color:#83c8bd}#play{background:#ffd38e;color:#161722;font-weight:650;flex:none;width:115px;border:0}
+output{min-width:72px;font-variant-numeric:tabular-nums}header nav{margin:0 0 0 auto}progress{width:100%;height:8px;accent-color:#84d7bc;margin:12px 0}
+figure{background:#171f2f;border-radius:14px;margin:18px 0;padding:18px}footer{font-size:14px}#notes{min-height:2.8em}
+canvas{display:block;width:100%;height:220px}label{display:flex;align-items:center;gap:7px;margin:16px 0}input{accent-color:#84d7bc;width:18px;height:18px}
+</style>
+<small>STUDIO GRAND / LISTENING TEST</small>
+<h1>Lower mids and upper harmonics</h1>
+<p>Switch takes with keys 1&ndash;7 while a passage loops. Try 2 and 3 in the opening, then 2 and 5 in the chord.</p>
+<header><button id="play">Play</button><output>0.00 s</output><nav id="ranges"><button>Opening</button><button>Chord</button><button>Full 10 s</button></nav></header>
+<progress max="1" value="0"></progress>
+<nav id="takes"><button>1 &middot; Yamaha C3</button><button>2 &middot; Studio Grand v4</button><button>3 &middot; Earlier &ldquo;Both&rdquo;</button></nav>
+<nav id="edits"><button>4 &middot; Softer lows</button><button>5 &middot; Upper lift</button><button>6 &middot; 4 + 5</button><button>7 &middot; 3 + 5</button></nav>
+<label><input type="checkbox" checked>Match each loop to &minus;20 LUFS</label>
+<p id="notes"></p>
+<figure><strong>Band levels relative to Yamaha C3</strong>
+<canvas></canvas><footer>Orange = louder than the recording. Blue = quieter. Values include the selected playback gain.</footer></figure>
+<footer>These are offline experiments with the v4 preview. The preset and project are unchanged. Turning off matching keeps the original level differences with a common safety trim.</footer>
+<script>
+const report=/*REPORT*/,encoded=/*WAVS*/;
+const one=s=>document.querySelector(s),play=one('#play'),out=one('output'),match=one('input');
+const takes=[...document.querySelectorAll('#takes button,#edits button')],loops=[...document.querySelectorAll('#ranges button')];
+const ranges=[[0,2],[5.5,6.6],[0,10]],panel=one('canvas');
+const notes=['Recorded Yamaha C3.','Unmodified Studio Grand v4.','Previous 522 Hz cut and time-varying 586 Hz adjustment.','Softens prominent lower-mid peaks more than the surrounding frequencies.','Lifts the upper mids as the chord builds.','Combines lower-mid smoothing with the upper-mid lift.','Applies the upper lift to the earlier two-band correction.'];
+let choice=1,section=0,ctx,buffers,sources=[],gains=[],origin=0;
+function mark(buttons,id){buttons.forEach((b,i)=>b.setAttribute('aria-pressed',i===id))}
+function gain(i){return match.checked?report[section][i].gain:-6}
+function volume(i){return i===choice?10**(gain(i)/20):0}
+function refresh(){
+ const row=report[section][choice],ref=report[section][0];
+ one('#notes').textContent=notes[choice]+'  Original loop '+row.lufs.toFixed(2)+' LUFS. Playback gain '+gain(choice).toFixed(2)+' dB.';
+ const w=panel.clientWidth,h=220,c=panel.getContext('2d');
+ panel.width=w*devicePixelRatio;panel.height=h*devicePixelRatio;c.scale(devicePixelRatio,devicePixelRatio);
+ c.font=(w<540?10:13)+'px Segoe UI';c.textAlign='center';c.fillStyle='#c2cde0';
+ const step=w/8,unit=8;
+ c.fillRect(0,100,w,1);
+ row.bands.forEach((v,i)=>{
+  const diff=v+gain(choice)-ref.bands[i]-gain(0),x=(i+.5)*step;
+  c.fillStyle=diff>0?'#ffc37e':'#80ddf2';c.fillRect(x-.33*step,100,.66*step,-unit*diff);
+  c.fillText((diff>.05?'+':'')+diff.toFixed(1),x,100-unit*diff+(diff>0?-7:15));
+  c.fillStyle='#c2cde0';c.fillText(['150-350','350-450','450-550','550-700','700-1k','1-1.5k','1.5-2k','2-4k'][i],x,201,step-2)
+ });c.fillText('Hz',w/2,219)
+}
+function choose(id){
+ choice=id;mark(takes,id);gains.forEach((g,i)=>g.gain.setTargetAtTime(volume(i),ctx.currentTime,.006));refresh()
+}
+function stop(){sources.forEach(s=>s.stop());sources=[];gains=[];play.textContent='Play'}
+function begin(){
+ stop();origin=ctx.currentTime+.04;
+ buffers.forEach((buf,i)=>{
+  const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=buf;s.loop=true;
+  [s.loopStart,s.loopEnd]=ranges[section];g.gain.value=volume(i);
+  s.connect(g).connect(ctx.destination);s.start(origin,s.loopStart);sources.push(s);gains.push(g)
+ });play.textContent='Stop'
+}
+play.onclick=async()=>{
+ if(sources.length)return stop();
+ play.disabled=true;
+ try{ctx??=new AudioContext();await ctx.resume();
+  buffers??=await Promise.all(encoded.map(s=>ctx.decodeAudioData(Uint8Array.from(atob(s),ch=>ch.charCodeAt(0)).buffer)));
+  begin()
+ }catch(e){stop();alert(e.message)}finally{play.disabled=false}
+};
+takes.forEach((button,i)=>button.onclick=()=>choose(i));
+loops.forEach((button,i)=>button.onclick=()=>{section=i;mark(loops,i);if(sources.length)begin();refresh()});
+match.onchange=()=>choose(choice);document.onkeydown=e=>{if(/^[1-7]$/.test(e.key))choose(Number(e.key)-1)};
+mark(loops,0);choose(1);window.onresize=refresh;setInterval(()=>{
+ const [a,b]=ranges[section],pos=sources.length?Math.max(0,ctx.currentTime-origin)%(b-a):0;
+ out.textContent=(a+pos).toFixed(2)+' s';one('progress').value=pos/(b-a)
+},40);
+</script></html>

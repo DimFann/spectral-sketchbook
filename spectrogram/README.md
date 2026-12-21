@@ -64,3 +64,11 @@ The generator uses stereo mean power in bands within 12 Hz of the center, averag
 | 6.25-6.6 s | -41.5 | -37.3 | -36.5 | -29.2 |
 
 Rendering the 51 strokes separately and summing them reproduced the v4 PCM exactly. The prominent opening line near 522 Hz comes primarily from the third partial of the 174.1 Hz strokes starting at 0.104 and 1.012 seconds. The earlier notes at 145.9 and 292.7 Hz contribute to the 586 Hz band. During the second passage the 293 Hz and 195.1 Hz strokes overlap near 586 Hz. From 6.04 to 6.28 seconds their sum is about 2.9 dB above the sum of their individual powers in the 574-598 Hz band, measured with a Hann window spanning that interval. This indicates constructive interference. A regular beat would require evidence of repeated rises and falls.
+
+## Loudness-matched tone comparison
+
+Run `python spectrogram/c3_tone.py` with SciPy, NumPy, Pillow and FFmpeg on PATH and the same two WAV files as the harmonic balance test. Open [the matched listening page](../test_samples/c3-tone.html). Each loop has its own constant gain calculated from FFmpeg's integrated loudness measurement, targeting -20 LUFS. Disable matching to hear the original level differences with a shared 6 dB safety trim. Matching loudness across a loop leaves local changes in dynamics audible.
+
+Takes 1 through 3 are the recording, Studio Grand v4 and the earlier two-band adjustment. Take 4 reduces prominent lower-mid peaks relative to surrounding frequencies. Take 5 boosts upper harmonics more during strong chords. Take 6 combines 4 and 5. Take 7 adds 5 to the earlier two-band adjustment. These offline tests use stereo-linked gain and no additional sound sources. The graph uses stereo mean power in 8192-sample Hann windows with 20 ms hops and includes the selected playback gain.
+
+The original two-band adjustment reduced integrated loudness by 0.04 LU in the opening and 0.09 LU during the chord. With matching enabled, v4 exceeds the recording by about 7.7 dB at 450-550 Hz in the opening. During the chord that band is 2.6 dB lower, while 1-1.5 kHz and 2-4 kHz are 3.1 and 2.7 dB lower respectively. The contrast changes across the performance. A global cut to all lower mids would miss this distinction.
