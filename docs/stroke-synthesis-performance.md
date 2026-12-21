@@ -239,3 +239,28 @@ The three-run five-second 1 to 2 kHz workload gave these cold audio medians in m
 For an isolated A4 held one second at strength 0.8, compare Room Grand with Concert Grand. In 150 ms Hann windows on the mono mix, power at 360-419 and 461-520 Hz relative to 420-460 Hz measured -35.3 dB for both during sustain. At 80 ms after key-up it measured -34.2 and -24.3 dB respectively. The new tail is quieter overall and less concentrated around the fundamental. This ratio also reflects the changing envelope. It measures neither perceived realism nor fidelity to a recorded piano.
 
 The local ten-second Studio Grand project stores 51 strokes in 8,159 bytes. Its separate stereo preview was generated after an exact two-channel reconstruction check. See [single-preset replay](testing.md#single-preset-stroke-lists).
+
+## Second C3 evaluation
+
+Release x64, Ryzen 7 5700X3D, RTX 5080. Run `stroke_performance_bench.exe 7 piano auto` for seven observations per case after warmup. The one-second 220 Hz level and glide tests use the same controls on both engines. The extra 110 ms treble stroke starts at 1760 Hz. Median times in milliseconds include painting and synthesizing both channels in the stereo columns.
+
+| Gesture | Bridge Grand voice | Grand voice | Bridge Grand stereo | Grand stereo |
+| --- | ---: | ---: | ---: | ---: |
+| Level | 11.65 | 13.60 | 48.22 | 47.36 |
+| Glide to 330 Hz | 12.97 | 14.14 | 48.54 | 48.29 |
+| Short treble | 4.06 | 7.47 | 27.27 | 35.17 |
+
+The new treble tail extends the rendered voice from 0.54 to 0.97 seconds. The 7.90 ms increase in stereo paint time is about 29%. A dense sequence of high notes will do more work. The midrange voice also has additional filtering cost. Stereo paint ranges overlap for the two midrange gestures. No painting or analysis was moved to the input thread.
+
+Three-run cold audio medians in milliseconds for the five-second 1-2 kHz workload follow. The baseline is the previous release run. Two exploratory runs overlapped compilation and tests and showed large timing swings, so the comparison uses a repeat after those tasks finished. Local CSVs are `build/release-after.csv`, `build/coupled-isolated.csv` and `build/treble.csv`.
+
+| Mode | Center before | Center after | Panned before | Panned after |
+| --- | ---: | ---: | ---: | ---: |
+| Sine | 83.79 | 79.58 | 173.13 | 169.36 |
+| Saw | 375.21 | 364.20 | 847.26 | 842.64 |
+| Square | 366.24 | 363.12 | 823.14 | 842.48 |
+| Triangle | 349.02 | 343.79 | 811.72 | 803.29 |
+| Blend | 502.87 | 496.36 | 1148.34 | 1120.05 |
+| Spectrum | 162.19 | 158.15 | 323.29 | 320.66 |
+
+All 27 Windows tests and GUI smoke passed. CPU comparisons on CUDA and OpenCL for the new grand measured maximum absolute error of 2.98e-8 during a treble glide with barrel mix. HIP was unavailable. The [second C3 evaluation](c3-evaluation-v2.md) uses the same score as the earlier model and verifies exact stereo reconstruction on reopening.

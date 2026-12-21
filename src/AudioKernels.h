@@ -86,13 +86,14 @@ D double filteredNoise(G double* state,double white,double highpass,double lowpa
     double pole=exp(-2*PI*clampd(highpass,10,18000)/48000),high=(1+pole)*.5*(white-state[4]);state[4]+=(1-pole)*(white-state[4]);state[3]+=(1-exp(-2*PI*clampd(lowpass,20,20000)/48000))*(high-state[3]);return state[3];
 }
 K void instrumentVoice(G const double* times,G const double* pitches,G const float* strengths,int points,G const float* s,Mix wave,G const float* tables,G double* state,G float* output,int count,int first,int chunk,int kind,int sustained,double held,double start) {
-    if(ID!=0) return;double tail=sustained?s[1]:s[3];if(kind==22 || kind==23 || kind==24) tail+=3.0*s[10];
+    if(ID!=0) return;double tail=sustained?s[1]:s[3];if(kind==22 || kind==23 || kind==24 || kind==25) tail+=3.0*s[10];
+    if(kind==25) tail+=s[1]*maxd(0,mind(1,(pitches[0]-800.)/800.));
     for(int i=first;i<count&&i<first+chunk;++i) {
         double t=(double)i/48000,position=start+mind(t,held);int segment=(int)state[11];while(segment+1<points&&times[segment+1]<=position) ++segment;state[11]=segment;int next=segment+1<points?segment+1:segment;
         double blend=times[next]>times[segment]?clampd((position-times[segment])/(times[next]-times[segment]),0,1):0;
         double hz=exp(log(pitches[segment])*(1-blend)+log(pitches[next])*blend);float strength=lerpf(strengths[segment],strengths[next],(float)blend);
         double envelope=1,cutoff=200+s[2]*10000;
-        if(sustained) {envelope=mind(1,mind(t,held)/hi(.001f,s[0]));if(t>held && kind!=24) envelope*=maxd(0,1-(t-held)/maxd(.005,tail));if(kind==18||kind==8||kind==12||kind==13) hz*=exp2(s[10]*35/1200.0*sin(2*PI*5.5*t)*(1-exp(-t/.15)));}
+        if(sustained) {envelope=mind(1,mind(t,held)/hi(.001f,s[0]));if(t>held && kind!=24 && kind!=25) envelope*=maxd(0,1-(t-held)/maxd(.005,tail));if(kind==18||kind==8||kind==12||kind==13) hz*=exp2(s[10]*35/1200.0*sin(2*PI*5.5*t)*(1-exp(-t/.15)));}
         else {double decay=hi(.02f,s[3]);envelope=(1-exp(-t/.0015))*exp(-6*t/decay);if(kind==1) hz*=1+s[4]*7*exp(-t/.025);else if(kind==7||kind==5) hz*=1+s[4]*1.5*exp(-t/.025);else if(kind==2) cutoff=200+s[2]*14000*exp(-5*t/decay);}
         if(kind==8||kind==9) hz*=exp2(-s[11]*25/1200.0);hz=mind(hz,21600);
         float sine=(float)sin(2*PI*state[0]),raw=oscillator(tables,wave,(float)state[0],sine,levelFor(hz));
@@ -108,11 +109,11 @@ K void instrumentVoice(G const double* times,G const double* pitches,G const flo
         case 12: {double c=s[9],odd=partialTone(state,0,hz*3)*.3*sin(PI*c)+partialTone(state,1,hz*5)*.12*sin(PI*c),buzz=partialTone(state,2,hz*2)*.25*c+partialTone(state,3,hz*4)*.15*c*c;raw=(float)(.5*raw+.5*sine+odd+buzz+s[6]*.5*filteredNoise(state,white,700*hz/440,6000*hz/440));break;}
         case 13: {double bite=s[9]*(.55+.45*exp(-t/.1));raw=(float)(.7*raw+.3*sine+bite*(.3*partialTone(state,0,hz*2)+.2*partialTone(state,1,hz*3)+.12*partialTone(state,2,hz*4))+s[6]*.4*filteredNoise(state,white,1000*hz/440,7000*hz/440));cutoff=300+(s[2]*12000+s[9]*5000)*(.5+.5*exp(-t/.12));break;}
         case 14: {double pitch=hz/440;raw=(float)((1-s[6])*raw+s[6]*filteredNoise(state,white,(30+s[9]*5000)*pitch,18000*pitch)*1.6);cutoff=(200+s[2]*16000)*pitch;break;}
-        case 22:case 23:case 24: {
+        case 22:case 23:case 24:case 25: {
             strength=strengths[0];
             double hammer=s[6]*(.3+s[9])*filteredNoise(state,white,160,1600+5200*s[9]);
             double body=output[i]+hammer*exp(-t/.007);
-            if(kind==24) {
+            if(kind==24 || kind==25) {
                 double barrel=raw*exp(-2*t/(.001+s[3]));
                 if(t>held) barrel*=exp(-8*(t-held)/maxd(.005,tail));
                 raw=(float)((1-s[5])*body+s[5]*barrel);

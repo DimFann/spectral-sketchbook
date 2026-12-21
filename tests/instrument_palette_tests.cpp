@@ -81,7 +81,23 @@ int main() {
             check(center>0 && voice.samples.back()==0,"Piano release must ring out then reach zero");
             return side/center;
         };
-        check(spread(InstrumentKind::Grand)>3*spread(InstrumentKind::RoomGrand),"Grand release lost its sidebands");
+        check(spread(InstrumentKind::BridgeGrand)>3*spread(InstrumentKind::RoomGrand),"Bridge Grand release lost its sidebands");
+    }
+    {
+        // Keep the pitch audible between quick treble strikes.
+        InstrumentPoint tap[]={{0,1760,.75f},{.11,1760,.75f}};
+        auto ringing=[](const InstrumentVoice& voice) {
+            double sum=0;
+            for(int i=14400;i<19200;++i) sum+=double(voice.samples.at(i))*voice.samples.at(i);
+            return sum;
+        };
+        auto play=[&](InstrumentKind kind) {
+            int id=int(kind);
+            return renderInstrumentVoice(tap,InstrumentSettings::defaults(id),instrumentDefaultWave(id));
+        };
+        auto old=play(InstrumentKind::BridgeGrand),now=play(InstrumentKind::Grand);
+        check(now.samples.size()>old.samples.size() && now.samples.back()==0,"Treble release duration");
+        check(ringing(now)>3*ringing(old),"Treble tail faded too quickly");
     }
     std::set<std::string> names;
     std::vector<std::vector<float>> rendered;

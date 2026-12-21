@@ -47,6 +47,6 @@ The historical grid serializer exists under `tests/GridProjectIO.*` only, to ret
 
 ### Grand piano and sound replacement
 
-Grand Piano uses engine ID 24 and the existing gesture layout. Room Grand preserves ID 23 with the previous string losses and release. Dry Grand preserves ID 22, including its original string decay and stereo reflection algorithm. Its body, pedal, stereo width and barrel blend use the metal, vibrato, spread and click parameter slots respectively. The previous acoustic piano stays at ID 15. Reopening a stroke requires a build that recognizes its engine ID. The factory preset name and library are unnecessary for playback.
+Grand Piano uses engine ID 25 and the existing gesture layout. Bridge Grand preserves ID 24 and the shorter damper response. Room Grand preserves ID 23 with the previous string losses and release. Dry Grand preserves ID 22, including its original string decay and stereo reflection algorithm. Its body, pedal, stereo width and barrel blend use the metal, vibrato, spread and click parameter slots respectively. The previous acoustic piano stays at ID 15. Reopening a stroke requires a build that recognizes its engine ID. The factory preset name and library are unnecessary for playback.
 
 Replacing a gesture sound copies the affected path in the immutable operation graph, preserving the seed and canonical point triples. Replay uses the same compiler as project loading. Shared inputs and previous undo snapshots remain intact. The project contains only reachable recipes and operations.

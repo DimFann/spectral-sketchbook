@@ -1,5 +1,7 @@
 # Yamaha C3 recording and Studio Grand
 
+This report covers the first Studio Grand render. See the [follow-up evaluation](c3-evaluation-v2.md) for the revised instrument.
+
 The clearest remaining difference is how the sound carries between strikes. The recording keeps a pitched ring beneath the next note and develops much stronger high harmonics in the louder passage. The synthesis sometimes adds a conspicuous burst of energy beside a note as its center collapses. More release noise alone would exaggerate that effect.
 
 [Reference WAV](../test_samples/yamaca-c3-reference-10s.wav) | [Studio Grand WAV](../test_samples/yamaca-c3-studio-grand.wav) | [Editable project](../test_samples/yamaca-c3-studio-grand.ssk) | [Reproduction steps](../spectrogram/README.md)

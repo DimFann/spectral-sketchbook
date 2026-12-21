@@ -32,6 +32,10 @@ int main(int argc,char** argv) {
         for(int preset=0;preset<instrumentCount;++preset) {
             auto settings=InstrumentSettings::defaults(preset);settings.drive=.3f;
             std::vector<InstrumentPoint> path{{.01,220,.7f},{.07,440,1},{.12,550,.5f}};auto wave=instrumentDefaultWave(preset);
+            if(preset==int(InstrumentKind::Grand)) {
+                path={{.01,1700,.7f},{.07,1800,1},{.12,1900,.5f}};
+                settings.click=.3f;
+            }
             setAudioBackend(AudioBackend::CPU);auto cpu=renderInstrumentVoice(path,settings,wave,9182);
             setAudioBackend(device.backend);auto before=audioComputeStats();auto actual=renderInstrumentVoice(path,settings,wave,9182);check(audioComputeStats().instrument>before.instrument,"GPU instrument did not dispatch");
             float diff=error(actual.samples,cpu.samples);if(!cpu.side.empty()) diff=std::max(diff,error(actual.side,cpu.side));std::cout<<"Instrument "<<preset<<" error "<<diff<<'\n';check(diff<.00003f,"Instrument mismatch");

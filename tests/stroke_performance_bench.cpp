@@ -231,13 +231,14 @@ int main(int argc,char** argv) {
     int repetitions=argc>1?std::max(1,std::atoi(argv[1])):3;
     if(argc>2 && std::string(argv[2])=="piano") {
         std::cout<<"case,median_ms,min_ms,max_ms\n";
-        for(auto kind:{InstrumentKind::RoomGrand,InstrumentKind::Grand}) {
+        for(auto kind:{InstrumentKind::BridgeGrand,InstrumentKind::Grand}) {
             auto settings=InstrumentSettings::defaults(int(kind));
             auto wave=instrumentDefaultWave(int(kind),.22f);
-            for(bool glide:{false,true}) {
-                InstrumentPoint path[]={{0,220,.8f},{1,glide?330.:220.,.8f}};
-                std::string name=kind==InstrumentKind::Grand?"grand":"room";
-                name+=glide?"_glide":"_level";
+            struct Gesture {const char* label;double hz,endHz,seconds;};
+            for(auto g:{Gesture{"_level",220,220,1},Gesture{"_glide",220,330,1},Gesture{"_treble",1760,1760,.11}}) {
+                InstrumentPoint path[]={{0,g.hz,.8f},{g.seconds,g.endHz,.8f}};
+                std::string name=kind==InstrumentKind::Grand?"grand":"bridge";
+                name+=g.label;
                 Measurements voice{name+"/voice"},paint{name+"/paint_stereo"};
                 for(int i=-1;i<repetitions;++i) {
                     auto start=Clock::now();

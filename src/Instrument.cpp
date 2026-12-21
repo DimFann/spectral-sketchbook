@@ -42,7 +42,8 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     if(input.empty()) return {};
     auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
     const bool sustained=instrumentInfo(settings.preset).sustained;
-    const bool grandVoice=kind==InstrumentKind::Grand || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand;
+    const bool modalRelease=kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand;
+    const bool grandVoice=modalRelease || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand;
     auto path=canonicalInstrumentPath(input);
     if(path.empty() || std::none_of(path.begin(),path.end(),[](auto p){return p.strength>0;})) return {};
     // A pen can report zero pressure on contact before its first live sample.
@@ -51,7 +52,7 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     constexpr double rate=Spectrogram::sampleRate,pi=std::numbers::pi;
     double start=path.front().seconds,held=std::max(.04,path.back().seconds-start);
     double tail=sustained?settings.release:settings.decay;
-    if(grandVoice) tail+=3.*settings.vibrato;
+    if(grandVoice) tail=grand::releaseTime(settings,path.front().hz);
     double duration=sustained?held+tail:std::max(held,tail+(kind==InstrumentKind::Clap?2*settings.spread:0));
     if((start+duration)*rate>double(std::numeric_limits<int>::max()-4096)) return {};
     int offset=int(std::round(start*rate)),count=std::max(1,int(std::ceil(duration*rate)));
@@ -86,7 +87,7 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
         double envelope=1,cutoff=200+settings.brightness*10000;
         if(sustained) {
             envelope=std::min(1.0,std::min(t,held)/std::max(.001f,settings.attack));
-            if(t>held && kind!=InstrumentKind::Grand) envelope*=std::max(0.0,1-(t-held)/std::max(.005,tail));
+            if(t>held && !modalRelease) envelope*=std::max(0.0,1-(t-held)/std::max(.005,tail));
             if(kind==InstrumentKind::Bowed || kind==InstrumentKind::Lead || kind==InstrumentKind::Wind || kind==InstrumentKind::Brass)
                 hz*=std::exp2(settings.vibrato*35/1200.0*std::sin(2*pi*5.5*t)*(1-std::exp(-t/.15)));
         } else {
@@ -165,13 +166,13 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
             raw=float((1-settings.noise)*raw+settings.noise*filteredNoise((30+settings.character*5000)*pitch,18000*pitch)*1.6);
             cutoff=(200+settings.brightness*16000)*pitch;break;
         }
-        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::Grand: {
+        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::Grand: {
             strength=path.front().strength;
             double hammer=settings.noise*(.3+settings.character)*filteredNoise(160,1600+5200*settings.character);
             double body=strings[i]+hammer*std::exp(-t/.007);
             double barrel=raw*std::exp(-2*t/(.001+settings.decay));
-            if(kind==InstrumentKind::Grand && t>held) barrel*=std::exp(-8*(t-held)/std::max(.005,tail));
-            raw=kind==InstrumentKind::Grand?float((1-settings.click)*body+settings.click*barrel):
+            if(modalRelease && t>held) barrel*=std::exp(-8*(t-held)/std::max(.005,tail));
+            raw=modalRelease?float((1-settings.click)*body+settings.click*barrel):
                 float((1-settings.click)*body+settings.click*raw*std::exp(-2*t/(.001+settings.decay)));
             break;
         }

@@ -1,15 +1,17 @@
 """Additional local checks on the Yamaha passage. Run from the repository root."""
 from scope import RATE, read_audio, db
 import numpy as np
+import sys
 
 base = 'test_samples/yamaca-c3'
 reference = read_audio(base+'-reference-10s.wav', 0, 10)
 studio = read_audio(base+'-studio-grand.wav', 0, 10)
 assert reference.shape == studio.shape == (480000, 2)
 assert np.array_equal(reference, read_audio(base+'.wav', 0, 10))
-clips = np.stack([reference, studio])
-rms = np.sqrt(np.mean(clips.reshape(2, 100, -1)**2, axis=2))
-print('100 ms RMS correlation', np.corrcoef(rms)[0, 1])
+additional = [read_audio(path, 0, 10) for path in sys.argv[1:]]
+clips = np.stack([reference, studio, *additional])
+rms = np.sqrt(np.mean(clips.reshape(len(clips), 100, -1)**2, axis=2))
+print('100 ms RMS correlation', np.corrcoef(rms)[0, 1:])
 
 
 def spectrum(start, end):
@@ -25,7 +27,8 @@ def band(f, power, lo, hi):
 
 
 np.set_printoptions(precision=2)
-print('Reference then Studio Grand, dBFS')
+print('Reference, Studio Grand, then', sys.argv[1:], 'in dBFS')
+print('RMS', db(np.mean(clips**2, axis=(1,2))), 'peak', db(np.max(clips**2, axis=(1,2))))
 for t, pitch in [(1.977, 1760), (3.959, 1866)]:
     for offset in [.05, .15, .25, .35]:
         f, p = spectrum(t+offset-.05, t+offset+.05)

@@ -52,7 +52,7 @@ work or waits for it.
 | Spectrogram and voice analysis | Windowing, batched FFT, magnitude projection | Identify changed columns, prepare frequency mapping |
 | Retained spectral edits | Windowing, FFT, bin attenuation, inverse FFT, delta overlap-add and normalization accumulation | Prepare masks; finish normalization and enforce retained bounds |
 | Lasso pitch changes | FFT, phase vocoder, deterministic bin remapping, inverse FFT and overlap-add | Prepare frame centers and finish normalization |
-| Instruments, all 25 engines | Voice oscillators, noise, envelopes, filters and saturation when a GPU backend is explicitly selected | Canonicalize the gesture and determine duration |
+| Instruments, all 26 engines | Voice oscillators, noise, envelopes, filters and saturation when a GPU backend is explicitly selected | Canonicalize the gesture and determine duration |
 | Layer mixing / adding voices | Gain, summation and clipping | Schedule layers and prepare input buffers |
 | Playback | None | Audio-device delivery, gain smoothing, transport and crossfades |
 
@@ -86,7 +86,7 @@ this implementation does not promise that every operation becomes faster.
 
 `gpu_audio_tests` always checks CPU selection and missing-runtime fallback. On
 available backends it verifies actual GPU dispatch, FFT output, all Notes waves,
-pan and phase handling, full/incremental renders, all 25 instrument engines, both analysis
+pan and phase handling, full/incremental renders, all 26 instrument engines, both analysis
 scales, Spectrum, retained spectral edits, both transpose modes in both directions,
 layer mixing, cache invalidation, cancellation, and stroke-project save/reopen.
 To require real hardware rather than allow unavailable-backend skips:
@@ -131,4 +131,4 @@ platform, exercising the CPU fallback. No AMD hardware was available.
 
 ### Grand piano rendering
 
-The CPU worker generates the same string modes and resonances for every backend. Grand Piano adds a seeded, decaying band of excitation, pitch settling and a four-path feedback network on the worker. The latest Grand adds per-mode damping and release modulation on the worker. Room Grand and Dry Grand retain their previous responses. With an explicit GPU backend, the modal excitation initializes the voice buffer, and the shared kernel applies the hammer, barrel, envelope, filtering and drive. Automatic keeps single voices on CPU. The worker derives the stereo reflections from the finished voice for both audition and painting. The stereo mix honors hard pan. No modal buffer, impulse response or generated channel data enters the project file.
+The CPU worker generates the same string modes and resonances for every backend. Grand Piano adds a seeded, decaying band of excitation, pitch settling and a four-path feedback network on the worker. The latest Grand adds a fast treble component, strike-dependent partial gains, board resonances and per-mode damping on the worker. The CPU and GPU paths use the same pitch-dependent barrel release. Bridge Grand, Room Grand and Dry Grand retain their previous responses. With an explicit GPU backend, the modal excitation initializes the voice buffer, and the shared kernel applies the hammer, barrel, envelope, filtering and drive. Automatic keeps single voices on CPU. The worker derives the stereo reflections from the finished voice for both audition and painting. The stereo mix honors hard pan. No modal buffer, impulse response or generated channel data enters the project file.
