@@ -1,5 +1,7 @@
 # Studio Grand, second Yamaha C3 evaluation
 
+See the [midrange follow-up](c3-evaluation-v3.md) for the next revision.
+
 The two high notes now carry much closer to the next strike. The strongest passage has gained upper harmonics. The main remaining differences are the exposed, steady midrange tones and the uneven brightness across quiet and loud passages.
 
 [Switch between all three clips](../test_samples/c3-listen.html) | [Recording](../test_samples/yamaca-c3-reference-10s.wav) | [Earlier Studio Grand](../test_samples/yamaca-c3-studio-grand.wav) | [Revised Studio Grand](../test_samples/yamaca-c3-studio-grand-v2.wav) | [Editable project](../test_samples/yamaca-c3-studio-grand-v2.ssk)

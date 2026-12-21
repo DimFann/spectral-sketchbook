@@ -42,7 +42,7 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     if(input.empty()) return {};
     auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
     const bool sustained=instrumentInfo(settings.preset).sustained;
-    const bool modalRelease=kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand;
+    const bool modalRelease=kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand || kind==InstrumentKind::CoupledGrand;
     const bool grandVoice=modalRelease || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand;
     auto path=canonicalInstrumentPath(input);
     if(path.empty() || std::none_of(path.begin(),path.end(),[](auto p){return p.strength>0;})) return {};
@@ -166,7 +166,7 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
             raw=float((1-settings.noise)*raw+settings.noise*filteredNoise((30+settings.character*5000)*pitch,18000*pitch)*1.6);
             cutoff=(200+settings.brightness*16000)*pitch;break;
         }
-        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::Grand: {
+        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::Grand: {
             strength=path.front().strength;
             double hammer=settings.noise*(.3+settings.character)*filteredNoise(160,1600+5200*settings.character);
             double body=strings[i]+hammer*std::exp(-t/.007);

@@ -40,14 +40,17 @@ inline void resonate(std::span<const float> input,std::span<float> sum,double hz
 // Dampers become less effective towards the top of the keyboard.
 // Keep this scaling in sync with the barrel release in AudioKernels.h.
 inline double treble(double hz) {return std::clamp((hz-800.)/800.,0.,1.);}
+inline bool extendedRelease(const InstrumentSettings& s) {
+    return s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::CoupledGrand);
+}
 inline double releaseTime(const InstrumentSettings& s,double hz) {
     double tail=s.release+3.*s.vibrato;
-    return s.preset==int(InstrumentKind::Grand)?tail+s.release*treble(hz):tail;
+    return extendedRelease(s)?tail+s.release*treble(hz):tail;
 }
 
 inline std::vector<float> strings(std::span<const InstrumentPoint> path,const InstrumentSettings& s,
                                   uint32_t seed,int count) {
-    const bool coupled=s.preset==int(InstrumentKind::Grand);
+    const bool coupled=extendedRelease(s);
     const bool damped=coupled || s.preset==int(InstrumentKind::BridgeGrand);
     const bool acoustic=damped || s.preset==int(InstrumentKind::RoomGrand);
     const double release=std::max(.005,releaseTime(s,path.front().hz));
@@ -57,6 +60,8 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
     double hardness=(.14+.86*s.character)*touch;
     double upper=coupled?treble(key):0;
     double energy=std::clamp((touch-.46)/.30,0.,1.);
+    // Focus the additional motion on the lower and middle registers.
+    const double body=s.preset==int(InstrumentKind::Grand)?std::clamp((1200.-key)/680.,0.,1.):0.;
     double stiffness=.00007+.00008*std::pow(key/440,1.45)+.00009*std::pow(70/key,1.3);
     double lifetime=std::max(.1f,s.decay)*std::clamp(std::pow(220/key,.28),.28,1.55);
     double drift=.0019*s.detune;
@@ -105,6 +110,16 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
             gain*=.94+.06*upper;
             if(n==1) gain*=1-.86*std::clamp((100-key)/60.,0.,1.);
         }
+        if(body>0) {
+            const double hz=key*ratio;
+            // Soften weak high orders while keeping the forte hammer response.
+            double felt=std::clamp((hz-3100)/1100.,0.,1.)*(1-energy);
+            double middle=std::clamp((hz-170)/180.,0.,1.)*std::clamp((1100-hz)/400.,0.,1.);
+            // Let the fundamental lead at full pressure, even when the
+            // second partial falls in the strongest part of the board.
+            if(n==2) middle*=1-std::clamp((touch-.73)/.17,0.,1.);
+            gain*=1+body*(.23*middle-.9*felt*(1-energy)-.06*std::clamp((310-hz)/130.,0.,1.));
+        }
         if(std::abs(gain)<.00002) continue;
         double damping=(1.65+.36*n+.013*n*n)/lifetime;
         double angle=phase*n+.08*n;
@@ -124,9 +139,13 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
             // Unequal bridge losses keep unison beating from cancelling the
             // whole body halfway through a long note. Upper modes settle first.
             double offset=drift*(.68+.2*std::sin(key*.37+n*1.9));
-            add(ratio,.63*gain,damping*.79,angle);
-            add(ratio*(1+offset),gain*(strings==2?.37:.21),damping*1.61,angle+.22*n);
-            if(strings==3) add(ratio*(1-.81*offset),gain*.16,damping*1.28,angle-.14*n);
+            // Keep displaced strings audible after the strike, limiting
+            // their beating in the high orders. Earlier voices have zero mix.
+            double mix=body*std::clamp((2200-key*ratio)/1150.,0.,1.);
+            offset*=1+mix*std::min(1.4,260./(key*ratio));
+            add(ratio,.63*gain,damping*(.79+.07*mix),angle);
+            add(ratio*(1+offset),gain*(strings==2?.37:.21),damping*(1.61-.66*mix),angle+.22*n);
+            if(strings==3) add(ratio*(1-.81*offset),gain*.16,damping*(1.28-.34*mix),angle-.14*n);
             continue;
         }
         add(ratio,gain*(strings==1?1:.56),damping*(strings==1?1:1.75),angle);
@@ -216,6 +235,30 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
             dry[i]+=float((coupled?2.8-2.1*upper:5.3)*s.metal*(1-bloom)*scattered);
         }
     }
+    if(body>0 && s.metal>0) {
+        // Scatter two delayed components of the vibrating board around the
+        // played frequencies throughout sustain. Read the unmodified source
+        // from a short ring so no output feeds back or survives the stroke.
+        std::array<float,512> bridge{};
+        uint32_t state=seed^uint32_t(key*113)^0x95f20b1du;
+        double low=0,bass=0,slow=0,fast=0,board=0,wall=0,excitation=0;
+        for(size_t i=0;i<dry.size();++i) {
+            state^=state<<13;state^=state>>17;state^=state<<5;
+            double force=state/2147483648.-1.;
+            excitation+=.055*(force-excitation);
+            slow+=.0016*(excitation-slow);
+            fast+=.009*(excitation-fast);
+            low+=.28*(dry[i]-low);
+            bass+=.031*(low-bass);
+            bridge[i&511]=float(low-bass);
+            // Limit the scattered energy to the soundboard band, including
+            // the high sidebands created by the modulation itself.
+            double coupledSignal=15*slow*bridge[(i-457)&511]+11*fast*bridge[(i-173)&511];
+            board+=.24*(coupledSignal-board);
+            wall+=.24*(board-wall);
+            dry[i]+=float(body*s.metal*wall);
+        }
+    }
     auto result=dry;
     if(s.metal>0) {
         constexpr double board[]={103,151,216,294,413,622,914,1377,2160,3470};
@@ -253,7 +296,7 @@ inline void room(InstrumentVoice& voice,const InstrumentSettings& s) {
     constexpr int length[]={557,809,1153,1559};
     std::array<float,4078> delay{};
     int cursor[4]={};
-    const bool coupled=s.preset==int(InstrumentKind::Grand);
+    const bool coupled=extendedRelease(s);
     float damp[4]={},wall=0;
     for(size_t i=0;i<samples.size();++i) {
         float dry=samples[i];
@@ -277,7 +320,7 @@ inline void room(InstrumentVoice& voice,const InstrumentSettings& s) {
 
 inline InstrumentVoice stereo(int offset,std::vector<float> mid,const InstrumentSettings& s) {
     InstrumentVoice voice{offset,std::move(mid)};
-    const bool damped=s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::BridgeGrand);
+    const bool damped=extendedRelease(s) || s.preset==int(InstrumentKind::BridgeGrand);
     if(damped || s.preset==int(InstrumentKind::RoomGrand)) {
         room(voice,s);
         if(damped) {

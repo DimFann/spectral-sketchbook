@@ -27,6 +27,7 @@ constexpr std::array<InstrumentInfo,instrumentCount> catalog={{{"Bass","Synths",
     {"Dry Grand","Keys","The earlier grand model with short stereo reflections.",true},
     {"Room Grand","Keys","Previous grand with a uniform release and room reflections.",true},
     {"Bridge Grand","Keys","Earlier release with a short, diffuse damper response.",true},
+    {"Stage Grand","Keys","Previous grand with a steadier midrange and extended treble.",true},
     {"Grand Piano","Keys","Hammer, unison strings and a resonant soundboard. Pedal lets the strings ring past the stroke.",true}}};
 constexpr InstrumentControl brightness{"Brightness",&InstrumentSettings::brightness,0,1,"%.2f","Controls how much high-frequency sound is allowed through. Lower is darker and softer; higher is brighter and sharper. The barrel still chooses the tonal waveform."};
 constexpr InstrumentControl attack{"Attack",&InstrumentSettings::attack,.001f,2,"%.3f s","Time for the sound to rise from silence to full strength after the note starts. Short gives an immediate onset; long gives a gradual swell. Measured along the drawn timeline, not how slowly you move the pen."};
@@ -87,7 +88,7 @@ constexpr std::array fx={brightness,attack,release,noiseMix,color};
 const InstrumentInfo& instrumentInfo(int preset) {return catalog[size_t(std::clamp(preset,0,instrumentCount-1))];}
 std::span<const InstrumentControl> instrumentControls(int preset) {
     switch(InstrumentKind(preset)) {
-    case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::Grand:return grand;
+    case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::Grand:return grand;
     case InstrumentKind::Piano:return acoustic;
     case InstrumentKind::Organ:return organ;
     case InstrumentKind::Picked:return picked;
@@ -105,7 +106,7 @@ std::span<const InstrumentControl> instrumentControls(int preset) {
 InstrumentSettings InstrumentSettings::defaults(int preset) {
     InstrumentSettings s;s.preset=std::clamp(preset,0,instrumentCount-1);
     switch(InstrumentKind(s.preset)) {
-    case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::Grand:
+    case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::Grand:
         s.attack=.003f;s.decay=3.9f;s.release=.43f;s.brightness=.54f;s.character=.53f;
         s.metal=.72f;s.noise=.065f;s.detune=.42f;s.click=.012f;s.spread=.029f;s.vibrato=0;break;
     case InstrumentKind::DryGrand:
@@ -206,6 +207,7 @@ const std::vector<InstrumentPatch>& factoryInstruments() {
         {auto& s=add("Keys","Warm Grand",Grand); s.brightness=.42f; s.character=.32f; s.metal=.71f; s.vibrato=.28f;}
         {auto& s=add("Keys","Bright Grand",Grand); s.brightness=.94f; s.character=.94f; s.detune=.36f; s.noise=.18f;}
         {auto& s=add("Keys","Intimate Grand",Grand); s.brightness=.54f; s.noise=.24f; s.spread=.009f; s.metal=.33f; s.decay=2.9f;}
+        add("Keys","Stage Grand",CoupledGrand);
         add("Keys","Bridge Grand",BridgeGrand);
         add("Keys","Room Grand",RoomGrand);
         add("Keys","Dry Grand",DryGrand);

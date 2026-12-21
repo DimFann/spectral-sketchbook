@@ -23,6 +23,8 @@ python spectrogram/c3_checks.py
 
 Run `python spectrogram/c3_listen.py` to assemble a local listening page after creating all three previews. Open `test_samples/c3-listen.html` in a browser. Select a loop, press Play and switch with 1, 2 and 3. The page embeds the three WAV previews for offline comparison. Keep it local with the recording.
 
+For the [midrange comparison](../docs/c3-evaluation-v3.md), run `python spectrogram/c3_listen.py --midrange` to make `test_samples/c3-midrange.html`. This uses the recording and versions 2 and 3. The original listening page stays available.
+
 The original comparison uses the saved baseline preview. For a three-way evaluation, append the revised preview path to the last command. The [second evaluation](../docs/c3-evaluation-v2.md) includes instructions.
 
 The FFmpeg command skips an existing output. The local reference, comparison clips, executable and generated plots are excluded from Git. The [evaluation](../docs/c3-evaluation.md) records the findings.

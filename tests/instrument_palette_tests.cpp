@@ -64,7 +64,7 @@ int main() {
         // At release, energy should spread on both sides of the partial.
         // Compare against the previous uniform fade with identical input.
         InstrumentPoint line[]={{0,440,.8f},{1,440,.8f}};
-        auto spread=[&](InstrumentKind kind) {
+        auto spread=[&](InstrumentKind kind,int start) {
             int id=int(kind);
             auto voice=renderInstrumentVoice(line,InstrumentSettings::defaults(id),instrumentDefaultWave(id));
             double center=0,side=0;
@@ -73,7 +73,7 @@ int main() {
                 for(int i=0;i<7200;++i) {
                     double w=.5-.5*std::cos(6.283185307179586*i/7199);
                     double a=6.283185307179586*hz*i/48000;
-                    double v=w*voice.samples.at(51840+i);
+                    double v=w*voice.samples.at(start+i);
                     real+=v*std::cos(a);imag+=v*std::sin(a);
                 }
                 (std::abs(hz-440)<=20?center:side)+=real*real+imag*imag;
@@ -81,7 +81,15 @@ int main() {
             check(center>0 && voice.samples.back()==0,"Piano release must ring out then reach zero");
             return side/center;
         };
-        check(spread(InstrumentKind::BridgeGrand)>3*spread(InstrumentKind::RoomGrand),"Bridge Grand release lost its sidebands");
+        check(spread(InstrumentKind::BridgeGrand,51840)>3*spread(InstrumentKind::RoomGrand,51840),"Bridge Grand release lost its sidebands");
+        // Check the held portion separately so a louder key-up cannot
+        // disguise the return of an isolated midrange tone.
+        double current=0,previous=0;
+        for(int start:{7200,16800,26400,36000}) {
+            current+=spread(InstrumentKind::Grand,start);
+            previous+=spread(InstrumentKind::CoupledGrand,start);
+        }
+        check(current>previous && current<.15,"Unexpected sustained midrange spread");
     }
     {
         // Keep the pitch audible between quick treble strikes.
@@ -96,6 +104,8 @@ int main() {
             return renderInstrumentVoice(tap,InstrumentSettings::defaults(id),instrumentDefaultWave(id));
         };
         auto old=play(InstrumentKind::BridgeGrand),now=play(InstrumentKind::Grand);
+        auto previous=play(InstrumentKind::CoupledGrand);
+        check(now.samples==previous.samples && now.side==previous.side,"Midrange response changed high notes");
         check(now.samples.size()>old.samples.size() && now.samples.back()==0,"Treble release duration");
         check(ringing(now)>3*ringing(old),"Treble tail faded too quickly");
     }

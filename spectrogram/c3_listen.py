@@ -2,10 +2,15 @@
 import base64
 from pathlib import Path
 import wave
+import argparse
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--midrange', action='store_true', help='Compare the second and third Studio Grand revisions.')
+midrange = parser.parse_args().midrange
 folder = Path('test_samples')
 tracks = []
-for name in ['reference-10s', 'studio-grand', 'studio-grand-v2']:
+versions = ['studio-grand-v2', 'studio-grand-v3'] if midrange else ['studio-grand', 'studio-grand-v2']
+for name in ['reference-10s', *versions]:
     path = folder / f'yamaca-c3-{name}.wav'
     with wave.open(str(path)) as w:
         if (w.getframerate(), w.getnframes(), w.getnchannels()) != (48000, 480000, 2):
@@ -81,4 +86,9 @@ setInterval(()=>{
   document.querySelector('progress').value=t; clock.textContent=t.toFixed(2)+' s';
 },40);
 </script>"""
-(folder / 'c3-listen.html').write_text(html.replace('TRACKS', repr(tracks)), encoding='utf8')
+filename = 'c3-listen.html'
+if midrange:
+    filename = 'c3-midrange.html'
+    html = html.replace('Earlier', 'Studio Grand v2').replace('Revised', 'Studio Grand v3')
+    html = html.replace('High notes', 'Midrange').replace('[1.8,4.7]', '[0.7,3.6]')
+(folder / filename).write_text(html.replace('TRACKS', repr(tracks)), encoding='utf8')

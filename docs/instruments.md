@@ -10,11 +10,11 @@ Choose **Mode > Instrument**, then choose **Type** and **Preset** in the docked 
 
 ## Grand piano
 
-Try **Keys > Studio Grand** for a clear, focused attack. **Concert Grand** has a longer, fuller sound. **Warm Grand** uses softer hammers and a little pedal. **Bright Grand** emphasizes the strike, while **Intimate Grand** narrows the stereo field. **Bridge Grand** preserves the earlier short damper response. **Room Grand** preserves the earlier room response and linear release. **Dry Grand** retains the first multi-string grand. **Classic Piano** retains the original simpler piano. To hear the revised sound after an upgrade, explicitly select Concert Grand or Studio Grand. Existing strokes stay on their recorded engine.
+Try **Keys > Studio Grand** for a clear, focused attack. **Concert Grand** has a longer, fuller sound. **Warm Grand** uses softer hammers and a little pedal. **Bright Grand** emphasizes the strike, while **Intimate Grand** narrows the stereo field. **Stage Grand** keeps the previous steady midrange. **Bridge Grand** preserves the earlier short damper response. **Room Grand** preserves the earlier room response and linear release. **Dry Grand** retains the first multi-string grand. **Classic Piano** retains the original simpler piano. To hear the revised sound after an upgrade, explicitly select Concert Grand or Studio Grand. Existing strokes stay on their recorded engine.
 
 **Hammer** changes both the contact noise and the upper partials. **Resonance** blends in the soundboard. **Pedal** lifts the dampers for this gesture, extending the release by up to three seconds and adding sympathetic ringing at related pitches. In Fine controls, use **Sustain** for held-string decay, **Unison** for the spread between strings and **Stereo width** for the body reflections. The minimum width is mono. The barrel still sets pan and blends in its oscillator through **Barrel mix**.
 
-The current grand splits treble notes into a quick attack and a longer ringing component. Above 800 Hz the release gradually extends to twice the slider value at 1600 Hz. Pedal time is added separately. Firm strokes on the lower and middle keys bring out higher partials. Reduce **Hammer** to soften these or **Resonance** to reduce the body and room sound. The [second C3 evaluation](c3-evaluation-v2.md) compares identical notes with the previous studio sound.
+The current grand splits treble notes into a quick attack and a longer ringing component. Above 800 Hz the release gradually extends to twice the slider value at 1600 Hz. Pedal time is added separately. Firm strokes on the lower and middle keys bring out higher partials. Reduce **Hammer** to soften these or **Resonance** to reduce the body and room sound. In the lower and middle registers the offset strings decay more slowly and the soundboard spreads some energy around the played frequencies during sustain. Lower **Unison** to reduce beating or **Resonance** to reduce this spread. At 1200 Hz and above the previous response is preserved for strokes starting in that register. The [midrange comparison](c3-evaluation-v3.md) uses identical gestures and controls.
 
 ### Comparing the texture
 
@@ -55,7 +55,7 @@ The list follows original gestures on the current layer's main history. Times an
 
 ## Preset families
 
-There are 114 factory sounds in 18 families. They are synthesized approximations. Several families share a synthesis engine and the available controls follow that engine.
+There are 115 factory sounds in 18 families. They are synthesized approximations. Several families share a synthesis engine and the available controls follow that engine.
 
 | Families | Sounds to try |
 | --- | --- |

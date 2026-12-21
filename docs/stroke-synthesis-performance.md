@@ -264,3 +264,26 @@ Three-run cold audio medians in milliseconds for the five-second 1-2 kHz workloa
 | Spectrum | 162.19 | 158.15 | 323.29 | 320.66 |
 
 All 27 Windows tests and GUI smoke passed. CPU comparisons on CUDA and OpenCL for the new grand measured maximum absolute error of 2.98e-8 during a treble glide with barrel mix. HIP was unavailable. The [second C3 evaluation](c3-evaluation-v2.md) uses the same score as the earlier model and verifies exact stereo reconstruction on reopening.
+
+## Third C3 evaluation
+
+The [midrange evaluation](c3-evaluation-v3.md) compares the same Studio Grand controls and strokes. For the timing comparison, run `stroke_performance_bench.exe 7 piano auto` in Release on the Ryzen 7 5700X3D and RTX 5080. The earlier response is Stage Grand (25). Grand (26) adds a short, fixed-size delay and filters on the worker. These measure the median milliseconds for a single voice and for painting plus synthesizing both channels, including transfers.
+
+| Gesture | Stage voice | Grand voice | Stage stereo | Grand stereo |
+| --- | ---: | ---: | ---: | ---: |
+| 220 Hz for one second | 12.99 | 13.33 | 48.00 | 46.27 |
+| Glide to 330 Hz | 14.70 | 14.96 | 50.32 | 50.58 |
+| 1760 Hz for 110 ms | 7.79 | 7.68 | 35.68 | 36.03 |
+
+Midrange voice generation adds about 0.3 ms in this sample. The stereo timing ranges overlap for all three gestures. The held treble test verifies exact sample identity in both channels. CPU versus CUDA and OpenCL maximum absolute error was 3.73e-8 for a midrange glide. HIP was unavailable. All 27 tests passed. A GUI smoke run failed a window recentering check during concurrent work and passed on retry.
+
+The five-second 1-2 kHz benchmark uses three repetitions and reports cold audio medians in milliseconds. The baseline is the previous engine's isolated run. The current run follows the test suite to avoid timing concurrent compilation. Local results are in `build/coupled-isolated.csv`, `build/midfinal-notes.csv` and `build/midfinal-piano.csv`.
+
+| Mode | Center before | Center after | Panned before | Panned after |
+| --- | ---: | ---: | ---: | ---: |
+| Sine | 79.58 | 79.38 | 169.36 | 165.94 |
+| Saw | 364.20 | 363.11 | 842.64 | 837.11 |
+| Square | 363.12 | 360.32 | 842.48 | 816.81 |
+| Triangle | 343.79 | 344.77 | 803.29 | 800.25 |
+| Blend | 496.36 | 491.00 | 1120.05 | 1113.59 |
+| Spectrum | 158.15 | 158.23 | 320.66 | 328.45 |
