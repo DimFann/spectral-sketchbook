@@ -242,7 +242,7 @@ def piano_bank(events, renderer):
             subprocess.run([renderer, '--score', score, 'Studio Grand', stem, '2'],
                            capture_output=True, check=True,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            bank[key] = pcm(read_audio(stem.with_suffix('.wav'), 0, 2).mean(axis=1))
+            bank[key] = pcm(read_audio(stem.with_suffix('.wav'), 0, 2))
     return bank
 
 
@@ -265,7 +265,9 @@ def fit_strengths(audio, events, bank):
         c = event['choices'][0]
         speed = c['hz']/(440*2**((c['midi']-69)/12))
         key = bank[c['midi']]
-        sample = np.frombuffer(base64.b64decode(key), '<i2')/32768/.55
+        # Keep the original mid-channel fitting model separate from stereo playback.
+        stereo = np.frombuffer(base64.b64decode(key), '<i2').reshape(-1,2)
+        sample = np.rint(stereo.mean(axis=1))/32768/.55
         start = round(event['start']*RATE)
         length = min(len(audio)-start, round((event['end']-event['start'])*RATE),
                      int(len(sample)/speed))

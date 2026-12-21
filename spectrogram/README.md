@@ -93,7 +93,7 @@ With Studio Grand previews, Piano fit restores all leading pitches, including sp
 
 Detector picks resets levels and mutes events where the highest relative weight falls below 50%. Amber times mark divided rankings, weak growth against a sustained sound or an attack close to the end. These flags are independent of the selected pitch. A listening page with earlier selections can also restore those pitches, gain offsets and mutes against the latest estimated strengths and tails.
 
-Copy results before reloading. Save stroke list exports start and end in seconds relative to the excerpt, Hz and strength capped at 1. The pitch guide uses simple tones. Studio Grand previews use individually rendered stroke notes, each at a fixed initial strength with gain adjustments, slight retuning and estimated cutoffs. The previews are limited to two seconds per note. Rendering the saved list in Sketchbook can sound different.
+Copy results before reloading. Save stroke list exports start and end in seconds relative to the excerpt, Hz and strength capped at 1. The pitch guide uses simple tones. Studio Grand previews preserve stereo playback and use individually rendered stroke notes, each at a fixed initial strength with gain adjustments, slight retuning and estimated cutoffs. The previews are limited to two seconds per note. Rendering the saved list in Sketchbook can sound different.
 
 The detector measures spectral increases every 5 ms, checks whether individual spectral ridges grow and persist before the next attack, compares rising peaks to tuned harmonic series from A0 through C8 and searches the remaining peaks for up to two more simultaneous notes. A dense harmonic series can support a missing bass fundamental. A second simultaneous note needs independent rising peaks. The five percentages are softmax weights relative to the best score among the five. They cannot estimate the probability of a false detection. Overlapping harmonics can suggest an extra key or a different octave. Estimated ends track the leading candidate and are shared by all five choices. Pedal, noise, very short fragments and repeated attacks within 50 ms can confuse the detector.
 
@@ -104,3 +104,9 @@ python spectrogram/note_guess.py test_samples/yamaca-c3.wav --start 0 --duration
 python spectrogram/test_note_guess.py
 python -m PyInstaller --onefile --windowed --distpath build/Release --workpath build/scope-work --specpath build --add-data "../spectrogram/notes.html:." --name NoteGuess spectrogram/note_guess.py
 ```
+
+## Piano microphone perspective
+
+Run `python spectrogram/c3_seat.py` with FFmpeg on PATH, the Release stroke bench built and `test_samples/yamaca-c3.wav` available. The [listening page](../test_samples/c3-seat.html) uses the [same fitted score](c3_fitted.txt) for four editable projects. Each variation uses existing Studio Grand controls saved per stroke. The bench verifies stereo reconstruction after saving. The script reuses existing c3-seat WAV exports. Use a fresh output folder when changing the settings or score.
+
+Placement narrows low reflections and gradually moves the high notes right. Depth adjusts hammer hardness, resonance, impact noise and attack as pitch increases. This approximates a listening position by ear. Channel measurements cannot establish the microphone distance. Balance is the ratio of right to left RMS in each frequency band. Width compares RMS of the difference to RMS of the sum. Press M to audition a mono fold-down. Only playback is loudness matched. Each project preserves the fitted note strengths. A plain four-column score export omits the individual stroke settings.

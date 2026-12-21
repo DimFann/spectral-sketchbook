@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio Grand | Microphone perspective</title>
+<style>
+*{box-sizing:border-box}body{max-width:990px;margin:5vh auto;padding:0 22px;background:#0b121e;color:#e6eef9;font:16px/1.5 system-ui;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:8px 0}h1{font-size:clamp(27px,5vw,42px);letter-spacing:-.04em}h2{font-size:19px}
+small{color:#8ce6ca;letter-spacing:.13em}p,footer{color:#b1c3da}footer{font-size:14px}
+nav,header{display:flex;gap:10px;align-items:center;flex-wrap:wrap}nav{margin:22px 0 12px}
+button,select{font:inherit;color:inherit;background:#1a293d;border:1px solid #37506a;padding:10px;border-radius:8px;cursor:pointer}
+button{flex:auto}button:hover{border-color:#c2e6f7}button[aria-pressed=true]{background:#123e40;color:#88ebd1;border-color:#88ebd1}
+#play{background:#ffd398;color:#141921;font-weight:bold;flex:0 0 100px}progress{flex:1;accent-color:#88ebd1;min-width:50px}
+section{margin:24px 0 12px;padding:20px;border-radius:14px;background:#121f30}#desc{min-height:3em}
+table{border-collapse:collapse;width:100%;margin:14px 0;text-align:right;font-size:14px}
+td,th{padding:6px 3px;border-top:1px solid #293950}th{font-weight:500}td:first-child,th:first-child{text-align:left}
+td:nth-child(even){color:#ffc785}td:nth-child(odd):not(:first-child){color:#87efd3}
+@media(max-width:580px){section{padding:10px}body{padding:0 12px}table{font-size:12px}#desc{min-height:6em}}
+</style>
+<small>STUDIO GRAND &nbsp; / &nbsp; 12 STROKES</small>
+<h1>Microphone perspective</h1>
+<p>Switch with keys 1&ndash;5 while the passage loops. Press M to fold down to mono. Start with headphones.</p>
+<nav><button>1 &nbsp; Yamaha</button><button>2 &nbsp; Original fit</button><button>3 &nbsp; Placement</button><button>4 &nbsp; Depth</button><button>5 &nbsp; Both</button></nav>
+<p id="desc"></p>
+<header><button id="play">Play</button><progress max="2" value="0"></progress><output>0.00 s</output>
+<select aria-label="Passage"><option>Full 2 s</option><option>Opening 0&ndash;0.5 s</option><option>Upper notes 0.5&ndash;2 s</option></select>
+<button id="mono" aria-pressed="false">Mono M</button></header>
+<section><h2>Stereo measurements</h2>
+<footer>Full two seconds &middot; Positive balance favors the right channel. More negative side levels indicate a narrower image.</footer>
+<table><thead><tr><th>Band (Hz)</th><th>Yamaha<br>R/L dB</th><th>Take<br>R/L dB</th><th>Yamaha<br>Side/mid dB</th><th>Take<br>Side/mid dB</th></tr></thead><tbody></tbody></table>
+<footer>The table always shows stereo. Each full take is matched to &minus;20 LUFS separately in stereo and mono. The shorter loops keep the same gains.</footer></section>
+<footer>All four synthesized versions use the same Studio Grand pitches, timings and stroke strengths. Placement and depth are controlled per stroke. The recording's microphone position is unknown.</footer>
+<script>
+const takes=/*TAKES*/, $=s=>document.querySelector(s),buttons=[...document.querySelectorAll('nav button')];
+const notes=['Yamaha C3 recording.','Take 5 from the pitch test. Direct strikes are centered. Room reflections are stereo.',
+ 'Narrower bass reflections with upper keys moving gently right and spreading out.',
+ 'A softer strike and more body in the bass. A quicker, more direct attack on the upper keys. Original pan and width.',
+ 'Combines the change in placement with the change in attack and resonance.'];
+const bands=[20,150,250,500,800,1200,2000,5000],ranges=[[0,2],[0,.5],[.5,2]];
+let ctx,choice=1,mono=0,voices=[],origin;
+const range=()=>ranges[$('select').selectedIndex];
+function update(){
+ buttons.forEach((b,i)=>b.setAttribute('aria-pressed',choice===i));
+ $('#mono').setAttribute('aria-pressed',!!mono);$('#desc').textContent=notes[choice];
+ $('tbody').innerHTML=takes[0].balance.map((v,i)=>'<tr><td>'+bands[i]+'&ndash;'+bands[i+1]+'</td>'+
+ [v,takes[choice].balance[i],takes[0].width[i],takes[choice].width[i]].map(n=>'<td>'+n.toFixed(1)+'</td>').join('')+'</tr>').join('');
+ voices.forEach(({gain,i,m})=>gain.gain.setTargetAtTime(choice===i&&m===mono?10**(takes[i].gain[m]/20):0,ctx.currentTime,.008));
+}
+function stop(){
+ voices.forEach(v=>v.source.stop());voices=[];$('#play').textContent='Play';
+}
+async function start(){
+ ctx??=new AudioContext();await ctx.resume();stop();
+ const [a,b]=range(),n=(b-a)*48000;
+ takes.forEach((t,i)=>{
+  t.samples??=new Int16Array(Uint8Array.from(atob(t.pcm),c=>c.charCodeAt(0)).buffer);
+  for(let m=0;m<=1;m++){
+   const source=ctx.createBufferSource(),gain=ctx.createGain();
+   source.buffer=ctx.createBuffer(2,n,48000);
+   const l=source.buffer.getChannelData(0),r=source.buffer.getChannelData(1);
+   for(let j=0;j<n;j++){
+    const k=2*(j+a*48000),fade=Math.min(1,j/144,(n-1-j)/240)/32768;
+    l[j]=t.samples[k]*fade;r[j]=t.samples[k+1]*fade;
+    if(m)l[j]=r[j]=(l[j]+r[j])*.5;
+   }
+   source.loop=true;gain.gain.value=0;source.connect(gain).connect(ctx.destination);voices.push({source,gain,i,m});
+  }
+ });
+ origin=ctx.currentTime+.04;voices.forEach(v=>v.source.start(origin));update();$('#play').textContent='Stop';
+}
+buttons.forEach((b,i)=>b.onclick=()=>{choice=i;update()});
+$('#play').onclick=()=>voices.length?stop():start();
+$('#mono').onclick=()=>{mono=1-mono;update()};
+$('select').onchange=()=>{if(voices.length)start()};
+document.onkeydown=e=>{
+ if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
+ if(/^[1-5]$/.test(e.key))buttons[+e.key-1].click();
+ if(e.key.toLowerCase()==='m')$('#mono').click();
+};
+setInterval(()=>{
+ const [a,b]=range(),t=voices.length?Math.max(0,ctx.currentTime-origin)%(b-a):0;
+ $('progress').max=b-a;$('progress').value=t;$('output').value=(a+t).toFixed(2)+' s';
+},40);
+update();
+</script></html>

@@ -56,7 +56,7 @@ class NoteGuessTests(unittest.TestCase):
         audio = np.zeros_like(self.t)
         events, bank = [], {}
         for midi, hz, start, gain in [(69,440,0,.3),(76,659.255,.4,.13)]:
-            bank[midi] = pcm(.55*self.tone(hz))
+            bank[midi] = pcm(self.tone(hz)[:,None]*np.array([.5,.6]))
             offset = round(start*RATE)
             audio[offset:] += gain*self.tone(hz)[:RATE-offset]
             events.append(dict(start=start,end=1,choices=[dict(hz=hz,midi=midi)],

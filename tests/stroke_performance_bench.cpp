@@ -165,7 +165,8 @@ int pianoComparison(const std::filesystem::path& file) {
 }
 // Audition the same voicing from the old and new models, including the
 // released sound. The WAV is a listening export, never a project dependency.
-int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,const char* preset=nullptr,double clipSeconds=0) {
+int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,const char* preset=nullptr,double clipSeconds=0,
+                 std::string_view perspective={}) {
     auto project=stem;project+=".ssk";
     auto wav=stem;wav+=".wav";
     if(std::filesystem::exists(project) || std::filesystem::exists(wav)) return 4;
@@ -179,7 +180,35 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
         auto patch=std::find_if(all.begin(),all.end(),[&](auto& p){return p.name==preset;});
         if(patch==all.end()) throw std::runtime_error("Unknown factory preset.");
         song.layerName=patch->name;
-        paintScore(song,notes,patch->settings,patch->wave,false);
+        if(perspective.empty()) paintScore(song,notes,patch->settings,patch->wave,false);
+        else {
+            // Listening experiments only. Use existing editable stroke controls so the
+            // projects reopen with the unmodified instrument engine.
+            bool place=perspective=="placement" || perspective=="both";
+            bool depth=perspective=="depth" || perspective=="both";
+            if(patch->name!="Studio Grand" || (!place && !depth))
+                throw std::runtime_error("Studio Grand perspective must be placement, depth or both.");
+            for(auto& note:notes) {
+                auto s=patch->settings;
+                auto wave=patch->wave;
+                float position=std::clamp(float(std::log2(note.hz/160.)/2.5),0.f,1.f);
+                float nearKey=position*position*(3-2*position);
+                if(place) {
+                    float pan=.18f*nearKey;
+                    wave.left=.5f*(1-pan);
+                    wave.right=.5f*(1+pan);
+                    s.spread=.005f+.029f*nearKey;
+                }
+                if(depth) {
+                    s.character=.47f+.29f*nearKey;
+                    s.metal=.79f-.34f*nearKey;
+                    s.noise=.035f+.045f*nearKey;
+                    s.attack=.007f-.005f*nearKey;
+                }
+                InstrumentPoint path[]={{note.start,note.hz,note.strength},{note.end,note.hz,note.strength}};
+                if(!paintInstrument(song,path,s,wave,0)) throw std::runtime_error("Could not render stroke.");
+            }
+        }
         strokes=notes.size();
         if(clipSeconds>0 && clipSeconds<song.seconds()) song.truncateAfter(int(std::round(clipSeconds*Spectrogram::sampleRate)));
     } else {
@@ -216,8 +245,8 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
     return out.good()?0:4;
 }
 int main(int argc,char** argv) {
-    if((argc==5 || argc==6) && std::string(argv[1])=="--score") {
-        try {return pianoTexture(argv[4],argv[2],argv[3],argc==6?std::stod(argv[5]):0);}
+    if(argc>=5 && argc<=7 && std::string(argv[1])=="--score") {
+        try {return pianoTexture(argv[4],argv[2],argv[3],argc>=6?std::stod(argv[5]):0,argc==7?argv[6]:"");}
         catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}
     }
     if(argc==3 && std::string(argv[1])=="--piano-texture") return pianoTexture(argv[2]);

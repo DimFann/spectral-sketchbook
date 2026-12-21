@@ -174,7 +174,7 @@ function render(){
  e.choices.forEach((c,i)=>button('choices','<small>'+(i+1)+' &middot; '+(100*c.weight).toFixed(1)+'%</small><strong>'+c.note+'</strong><small>'+c.hz+' Hz</small><i style="--score:'+88*c.weight+'%"></i>',s.pick===i&&s.hz===c.hz,()=>pick(i)));
  button('choices','<small>0</small><strong>Off</strong><small>No note</small>',s.pick===-1,()=>pick(-1));
  $('level').value=s.db;$('level').disabled=s.pick<0;
- $('hint').textContent=$('voice').value==='piano'?'Studio Grand uses individual stroke previews with estimated tails, up to 2 s.':'The pitch guide plays a simple tone to help separate pitch from piano timbre.';
+ $('hint').textContent=$('voice').value==='piano'?'Studio Grand uses stereo stroke previews with estimated tails, up to 2 s.':'The pitch guide plays a simple tone to help separate pitch from piano timbre.';
  showPitch();
 }
 function select(i){stop();index=(i+events.length)%events.length;render();$('events').children[index].scrollIntoView({block:'nearest'})}
@@ -184,7 +184,7 @@ function stop(){
  if(source){source.stop();source=null}
  $('status').textContent='';
 }
-function mix(start,len,solo){
+function mix(start,len,solo,channel){
  const out=new Float32Array(len);
  events.forEach((e,i)=>{
   const c=choice(i);
@@ -199,10 +199,11 @@ function mix(start,len,solo){
    if(!bank.has(key))bank.set(key,decode(data.piano[key]));
    sample=bank.get(key);speed=c.hz/(440*2**((key-69)/12));
   }
-  const end=sample?Math.min(n,Math.floor((sample.length-1)/speed)):n;
+  const end=sample?Math.min(n,Math.floor((sample.length/2-1)/speed)):n;
   for(let j=Math.max(0,-offset);j<Math.min(end,len-offset);j++){
    const t=j/rate,p=2*Math.PI*c.hz*t,k=j*speed,b=Math.floor(k);
-   const v=sample?(sample[b]+(k-b)*(sample[b+1]-sample[b]))/.55:
+   const sourceIndex=2*b+channel;
+   const v=sample?(sample[sourceIndex]+(k-b)*(sample[sourceIndex+2]-sample[sourceIndex]))/.55:
     .31*Math.min(1,t*160)*Math.exp(-2*t)*(Math.sin(p)+.2*Math.sin(2*p));
    out[offset+j]+=v*gain*Math.min(1,(end-j)/(.05*rate));
   }
@@ -219,17 +220,17 @@ async function play(mode){
  const tail=scope==='onset'?Math.min(.42,next-e.start):scope==='attack' ? .12 : solo ? .42 : .55;
  const len=Math.round(rate*(all?data.duration:e.start-start+tail));
  const gap=Math.round(rate*.18),both=mode==='compare',offset=both?len+gap:0;
- const buffer=ctx.createBuffer(data.channels,offset+len+gap,rate);
- const take=mode==='ref'?null:mix(start,len,solo);
+ const buffer=ctx.createBuffer(2,offset+len+gap,rate);
+ const take=mode==='ref'?null:[0,1].map(ch=>mix(start,len,solo,ch));
  let peak=1;
- if(take)for(const v of take)peak=Math.max(peak,Math.abs(v));
+ if(take)for(const channel of take)for(const v of channel)peak=Math.max(peak,Math.abs(v));
  const pos=Math.round(start*rate),available=Math.min(len,ref.length/data.channels-pos);
- for(let ch=0;ch<data.channels;ch++){
+ for(let ch=0;ch<2;ch++){
   const dst=buffer.getChannelData(ch);
   for(let j=0;j<len;j++){
    const fade=n=>.8*Math.min(1,j/96,(n-j)/360)/peak;
-   if(mode!=='take'&&j<available)dst[j]=ref[(pos+j)*data.channels+ch]*fade(available);
-   if(take)dst[offset+j]=take[j]*fade(len);
+   if(mode!=='take'&&j<available)dst[j]=ref[(pos+j)*data.channels+ch%data.channels]*fade(available);
+   if(take)dst[offset+j]=take[ch][j]*fade(len);
   }
  }
  source=ctx.createBufferSource();source.buffer=buffer;source.loop=$('loop').checked;
