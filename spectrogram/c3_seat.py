@@ -43,7 +43,7 @@ def describe(audio):
 
 if __name__ == '__main__':
     clips = [read_audio(folder/'yamaca-c3.wav',0,2)]
-    for mode in ['original','placement','depth','both']:
+    for mode in ['original','placement','depth','both','angled']:
         stem = folder/f'c3-seat-{mode}'
         if not stem.with_suffix('.wav').exists():
             command = [bench,'--score',score,'Studio Grand',stem,'2']

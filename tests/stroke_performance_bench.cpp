@@ -184,10 +184,11 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
         else {
             // Listening experiments only. Use existing editable stroke controls so the
             // projects reopen with the unmodified instrument engine.
+            const bool angled=perspective=="angled";
             bool place=perspective=="placement" || perspective=="both";
             bool depth=perspective=="depth" || perspective=="both";
-            if(patch->name!="Studio Grand" || (!place && !depth))
-                throw std::runtime_error("Studio Grand perspective must be placement, depth or both.");
+            if(patch->name!="Studio Grand" || (!place && !depth && !angled))
+                throw std::runtime_error("Studio Grand perspective must be placement, depth, both or angled.");
             for(auto& note:notes) {
                 auto s=patch->settings;
                 auto wave=patch->wave;
@@ -204,6 +205,22 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
                     s.metal=.79f-.34f*nearKey;
                     s.noise=.035f+.045f*nearKey;
                     s.attack=.007f-.005f*nearKey;
+                }
+                if(angled) {
+                    // Approximate a view from the treble end, with the keys receding
+                    // left. Map relative distance to existing controls, keeping the
+                    // fitted stroke strengths intact. No second distance gain.
+                    double along=std::clamp(std::log2(note.hz/27.5)*12/87,0.,1.);
+                    auto distance=[](double gap){return std::hypot(.76+.85*gap,.53*gap);};
+                    float proximity=float((distance(1.22)-distance(1.22*(1-along)))/
+                                          (distance(1.22)-distance(0)));
+                    float pan=-.075f+.29f*proximity;
+                    wave.left=.5f*(1-pan);
+                    wave.right=.5f*(1+pan);
+                    s.spread=.003f+.034f*proximity;
+                    s.metal=.61f-.19f*proximity;
+                    s.brightness=.40f+.38f*proximity;
+                    s.attack=.006f-.004f*proximity;
                 }
                 InstrumentPoint path[]={{note.start,note.hz,note.strength},{note.end,note.hz,note.strength}};
                 if(!paintInstrument(song,path,s,wave,0)) throw std::runtime_error("Could not render stroke.");
