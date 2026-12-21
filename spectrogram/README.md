@@ -49,3 +49,18 @@ python spectrogram/c3_listen.py --diff
 ```
 
 Open `test_samples/c3-diff-listen.html` beside both full comparison PNGs. The page embeds the clips and displays the difference panels at the same scale. Keys 1, 2 and 3 select recording, v3 and v4 respectively. The two maps share the playhead. The C3 analysis prints matched regions on the original FFT grid with 10 ms hops. Bias is reference minus measured. The percentile columns subtract percentiles of the two distributions in each region. The last two columns count differences over 6 dB in each direction as percentages.
+
+## Harmonic balance listening test
+
+Run `python spectrogram/c3_balance.py` with the local ten-second reference and Studio Grand v4 previews. Open [the listening test](../test_samples/c3-balance.html) and switch with 1 through 5. Take 3 reduces only the 522 Hz region. Take 4 changes only the 586 Hz region. Take 5 combines both changes. These are temporary filtered listening examples generated from v4. They do not modify the preset or the project.
+
+The generator uses stereo mean power in bands within 12 Hz of the center, averaging power before converting to dBFS. It uses complete 8192-sample Hann windows every 10 ms, zero padded to 16384 samples. The listening edits use zero-phase isolation with a cosine transition from 10 to 20 Hz on each side. The time-varying gain is a diagnostic approximation. Hearing less harshness after one edit would help localize the problem, without establishing its cause.
+
+| Passage | Recording 522 Hz | v4 522 Hz | Recording 586 Hz | v4 586 Hz |
+| --- | ---: | ---: | ---: | ---: |
+| 0-2 s | -39.3 | -28.8 | -28.9 | -36.3 |
+| 5.5-5.85 s | -42.2 | -38.0 | -26.5 | -32.6 |
+| 5.85-6.25 s | -49.6 | -39.3 | -28.6 | -24.1 |
+| 6.25-6.6 s | -41.5 | -37.3 | -36.5 | -29.2 |
+
+Rendering the 51 strokes separately and summing them reproduced the v4 PCM exactly. The prominent opening line near 522 Hz comes primarily from the third partial of the 174.1 Hz strokes starting at 0.104 and 1.012 seconds. The earlier notes at 145.9 and 292.7 Hz contribute to the 586 Hz band. During the second passage the 293 Hz and 195.1 Hz strokes overlap near 586 Hz. From 6.04 to 6.28 seconds their sum is about 2.9 dB above the sum of their individual powers in the 574-598 Hz band, measured with a Hann window spanning that interval. This indicates constructive interference. A regular beat would require evidence of repeated rises and falls.

@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio Grand | Harmonic balance</title>
+<style>
+*{box-sizing:border-box}body{margin:4vh auto;padding:0 4vw 4vh;max-width:1150px;background:#101520;color:#f4f3ed;font:16px/1.45 "Segoe UI",sans-serif}
+small{letter-spacing:.15em;font-weight:600;color:#86ccbf}h1{letter-spacing:-.04em;line-height:1.1;margin:12px 0;font-size:clamp(30px,4vw,46px)}p,footer{color:#b6c2d6}p{margin:10px 0 22px}
+nav,header,article{display:flex;gap:9px;align-items:center;flex-wrap:wrap}nav{margin:12px 0}
+button{border:1px solid #42516c;color:#dee6f2;background:#1b2536;font:inherit;padding:10px 14px;border-radius:8px;cursor:pointer;flex:auto}
+button:hover,button:focus-visible{border-color:#efd59d}button[aria-pressed=true]{background:#304e54;color:white;border-color:#83c8bd}#play{background:#ffd38e;color:#161722;font-weight:650;flex:none;width:115px;border:0}
+output{min-width:72px;font-variant-numeric:tabular-nums}header{margin-bottom:25px}header nav{margin:0 0 0 auto}
+figure{background:#171f2f;border-radius:14px;margin:16px 0;padding:18px}article{justify-content:space-between}
+canvas{display:block;width:100%;height:180px}footer,article span{font-size:14px}span b:first-child{color:#ffc37e}span b:last-child{color:#80ddf2}
+</style>
+<small>SPECTRAL SKETCHBOOK &nbsp; / &nbsp; STUDIO GRAND V4</small>
+<h1>Which harmonic changes the sound?</h1>
+<p>Play a loop, then switch takes with keys 1&ndash;5. Start with 2 and 3 to hear what happens when only the lower band is reduced.</p>
+<header><button id="play">Play</button><output>0.00 s</output><nav id="ranges">
+<button>Opening &middot; 0&ndash;2 s</button><button>Chord &middot; 5.5&ndash;6.6 s</button></nav></header>
+<nav id="takes"><button>1 &middot; Yamaha C3</button><button>2 &middot; Studio Grand</button><button>3 &middot; Reduce 522</button><button>4 &middot; Reshape 586</button><button>5 &middot; Both</button></nav>
+<figure><article><strong>Yamaha C3</strong><span><b>522 Hz</b> &nbsp; <b>586 Hz</b></span></article><canvas></canvas>
+<article><strong id="label"></strong><span><b>522 Hz</b> &nbsp; <b>586 Hz</b></span></article><canvas></canvas></figure>
+<footer>Band power in dBFS, within 12 Hz of each center. The last three takes are listening experiments on the v4 preview. The 522 Hz cut is 10 dB in the opening and 6 dB in the chord. The 586 Hz adjustment adds 7 dB in the opening, then goes from +6 to &minus;7 dB across the chord. All takes retain their original playback gain.</footer>
+<script>
+const levels=/*LEVELS*/,encoded=/*WAVS*/;
+const play=document.querySelector('#play'),out=document.querySelector('output');
+const takes=[...document.querySelectorAll('#takes button')],loops=[...document.querySelectorAll('#ranges button')];
+const panels=[...document.querySelectorAll('canvas')],ranges=[[0,2],[5.5,6.6]];
+let choice=1,section=0,ctx,buffers,sources=[],gains=[],origin=0;
+function mark(buttons,id){buttons.forEach((b,i)=>b.setAttribute('aria-pressed',i===id))}
+function choose(id){
+ choice=id;mark(takes,id);document.querySelector('#label').textContent=takes[id].textContent.slice(4);
+ gains.forEach((g,i)=>g.gain.setTargetAtTime(i===id?1:0,ctx.currentTime,.006));draw();
+}
+function draw(){
+ const [a,b]=ranges[section],time=a+(sources.length?Math.max(0,ctx.currentTime-origin)%(b-a):0);
+ out.textContent=time.toFixed(2)+' s';
+ panels.forEach((panel,index)=>{
+  const w=panel.clientWidth,h=180,c=panel.getContext('2d'),scale=devicePixelRatio;
+  if(panel.width!==Math.round(w*scale)||panel.height!==Math.round(h*scale)){panel.width=Math.round(w*scale);panel.height=Math.round(h*scale)}
+  c.setTransform(scale,0,0,scale,0,0);c.clearRect(0,0,w,h);c.font='12px Segoe UI';
+  const x=t=>38+(w-58)*(t-a)/(b-a),y=v=>12+137*(-15-v)/45;
+  c.fillStyle='#acb9cd';c.strokeStyle='#313d54';c.lineWidth=1;
+  for(let d=-15;d>=-60;d-=15){c.fillText(d,3,y(d)+4);c.beginPath();c.moveTo(38,y(d));c.lineTo(w-20,y(d));c.stroke()}
+  for(let i=0;i<=4;i++){let t=a+(b-a)*i/4;c.fillText(t.toFixed(2),x(t)-12,h-9)}
+  c.save();c.beginPath();c.rect(38,12,w-58,137);c.clip();
+  for(let j=2;j<=3;j++){
+   c.beginPath();c.strokeStyle=j===2?'#ffc37e':'#80ddf2';c.lineWidth=2.2;
+   levels[index?choice:0].forEach((v,k)=>{let t=4096/48000+.01*k;if(t>=a-.01&&t<=b+.01)c.lineTo(x(t),y(v[j]))});c.stroke()
+  }
+  c.strokeStyle='white';c.lineWidth=1;c.beginPath();c.moveTo(x(time),12);c.lineTo(x(time),149);c.stroke();c.restore()
+ })
+}
+function stop(){sources.forEach(s=>s.stop());sources=[];gains=[];play.textContent='Play';draw()}
+function begin(){
+ stop();origin=ctx.currentTime+.04;
+ buffers.forEach((buf,i)=>{
+  const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=buf;s.loop=true;
+  [s.loopStart,s.loopEnd]=ranges[section];g.gain.value=i===choice?1:0;
+  s.connect(g).connect(ctx.destination);s.start(origin,s.loopStart);sources.push(s);gains.push(g)
+ });play.textContent='Stop'
+}
+play.onclick=async()=>{
+ if(sources.length)return stop();
+ play.disabled=true;
+ try{ctx??=new AudioContext();await ctx.resume();
+  buffers??=await Promise.all(encoded.map(s=>ctx.decodeAudioData(Uint8Array.from(atob(s),ch=>ch.charCodeAt(0)).buffer)));
+  begin()
+ }catch(e){stop();alert(e.message)}finally{play.disabled=false}
+};
+takes.forEach((button,i)=>button.onclick=()=>choose(i));
+loops.forEach((button,i)=>button.onclick=()=>{section=i;mark(loops,i);if(sources.length)begin();draw()});
+document.onkeydown=e=>{if(/^[1-5]$/.test(e.key))choose(Number(e.key)-1)};
+mark(loops,0);choose(1);window.onresize=draw;setInterval(()=>{if(sources.length)draw()},40);
+</script></html>
