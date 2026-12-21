@@ -1,0 +1,145 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C3 opening | Stroke mixer</title>
+<style>
+*{box-sizing:border-box}body{background:#0e131e;color:#f3f5f6;font:15px/1.4 "Segoe UI",sans-serif;margin:0 auto;max-width:1030px;padding:24px 4vw 36px;font-variant-numeric:tabular-nums}
+small{font-size:12px;font-weight:600;letter-spacing:.13em;color:#89d7c7}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em;margin:4px 0}p{color:#b9c4d7;margin:4px 0 16px}
+button{border:1px solid #42516a;background:#1d283a;color:inherit;padding:9px 14px;border-radius:7px;font:inherit;cursor:pointer}
+button:hover,button:focus-visible{border-color:#f7c07d}button[aria-pressed=true]{background:#234b4c;border-color:#74cabb}
+#play,#copy{background:#ffd18b;color:#151821;border-color:transparent;font-weight:650}#play{min-width:104px}
+nav,header,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+nav{margin-bottom:12px}#clock{margin-right:auto;color:#c0cede}
+#timeline{height:6px;background:#303d53;border-radius:4px;position:relative;margin:16px 0 20px}
+#fill{display:block;background:#7fddc7;height:100%;width:0;border-radius:4px}
+#timeline i{position:absolute;top:-3px;background:#d7e3ec;width:2px;height:12px}
+#desk{background:#151e2d;border-radius:12px;padding:5px 17px 8px}
+.row{display:grid;grid-template-columns:46px 84px 72px 1fr 78px 68px 60px;align-items:center;gap:9px;min-height:48px;border-top:1px solid #29354a}
+.row:first-child{border:none}.row strong{font-size:17px}.dim{color:#acbbd3;font-size:14px}.row button{padding:5px 8px;font-size:14px}
+.row .mute[aria-pressed=true]{background:#552f32;color:#ffc2aa;border-color:#b66852}
+.row.off input,.row.off strong,.row.off output{opacity:.48}
+.row output{text-align:right;color:#9ae0d2;cursor:pointer}
+input{width:100%;accent-color:#80cebd;min-width:0;cursor:pointer}
+.head{font-size:11px;color:#a4b4ce;letter-spacing:.06em;min-height:34px;border:none}
+.scale{display:flex;justify-content:space-between;position:relative}.scale span{position:absolute;left:85.71%;transform:translateX(-50%)}
+header{margin:14px 0}header span{margin-right:auto;color:#adbbd1;font-size:14px}
+textarea{width:100%;border:1px solid #3d4a61;background:#0e1623;color:#dbe6f2;padding:10px 12px;resize:vertical;border-radius:8px;font:13px/1.55 Consolas,monospace}
+footer{margin:8px 0}#status{color:#91decb}#notice{font-size:14px;margin:8px 0 0}
+@media(max-width:740px){body{padding:14px}.row{grid-template-columns:35px 1fr 1fr 65px 58px 50px;gap:5px;padding:6px 0}.head{display:none}.row input{grid-column:1/-1;grid-row:2}.row button,.dim,.row output{font-size:12px}#desk{padding:4px 9px}button{padding:7px 9px}#clock{margin-right:24%}}
+</style>
+<small>STUDIO GRAND V4 &nbsp; / &nbsp; 0.000 &ndash; 1.000 s</small>
+<h1>Opening stroke mixer</h1>
+<p>D3 starts muted. Adjust each note while the first second loops. Switch between the recording and your mix at the same position.</p>
+<nav><button id="play">Play loop</button><span id="clock">0.000 s</span>
+<button id="ref">1 &middot; Yamaha C3</button><button id="base">2 &middot; Omit D3</button><button id="mix">3 &middot; Your mix</button></nav>
+<div id="timeline"><b id="fill"></b></div>
+<div id="desk"><div class="row head"><div>KEY</div><div>PITCH</div><div>START</div><div class="scale">&minus;36 dB<span>0</span>+6</div><div></div></div></div>
+<header><span id="summary"></span><button id="clear">Clear solo</button><button id="reset">Reset mix</button></header>
+<textarea id="readout" aria-label="Mix readout" rows="3" readonly></textarea>
+<footer><button id="copy">Copy readout</button><button id="save">Save text</button><span id="status" role="status"></span></footer>
+<p id="notice">Send the readout after tuning. Solo is for listening only. Gains apply to the whole stroke, including its harmonics. All takes share the same fixed playback trim.</p>
+<script>
+const notes=/*NOTES*/,pcm=/*AUDIO*/;
+const el=id=>document.getElementById(id),storageKey='ssk-v4-opening-1s-a';
+const defaults=()=>notes.map(n=>({db:0,mute:n.key==='D3'}));
+let state=defaults(),solo=-1,mode='mix',ctx,buffers,origin=0,sources=[],nodes=[],busy=false;
+try{
+ const saved=JSON.parse(localStorage.getItem(storageKey));
+ if(Array.isArray(saved)&&saved.length===notes.length&&saved.every(s=>typeof s.mute==='boolean'&&Number.isFinite(s.db)&&s.db>=-36&&s.db<=6))state=saved;
+}catch{}
+const dbLabel=g=>(g>0?'+':'')+g.toFixed(1)+' dB';
+const enabled=(node,flag)=>node.setAttribute('aria-pressed',String(flag));
+const controls=notes.map((n,i)=>{
+ const row=document.createElement('div');row.className='row';
+ const tag=n.key+' at '+n.ms+' ms';
+ row.innerHTML='<strong>'+n.key+'</strong><span class="dim">'+n.hz.toFixed(2)+' Hz</span><span class="dim">'+n.ms+' ms</span>'+
+ '<input type="range" min="-36" max="6" step="0.5" aria-label="'+tag+' gain">'+
+ '<output title="Click to restore 0 dB"></output><button class="mute" aria-label="Mute '+tag+'">Mute</button><button class="solo" aria-label="Solo '+tag+'">Solo</button>';
+ el('desk').append(row);
+ const marker=document.createElement('i');marker.style.left=(n.ms/10)+'%';marker.title=tag;el('timeline').append(marker);
+ const [slider,out,mute,only]=row.querySelectorAll('input,output,button');
+ slider.oninput=()=>{state[i].db=+slider.value;state[i].mute=false;if(solo!==i)solo=-1;edit()};
+ out.onclick=()=>{state[i].db=0;edit()};
+ mute.onclick=()=>{state[i].mute=!state[i].mute;solo=-1;edit()};
+ only.onclick=()=>{solo=solo===i?-1:i;mode='mix';update()};
+ return {row,slider,out,mute,only}
+});
+function edit(){
+ mode='mix';el('status').textContent='';
+ try{localStorage.setItem(storageKey,JSON.stringify(state))}catch{}
+ update()
+}
+function level(channel){
+ if(mode==='ref')return channel===0?1:0;
+ if(channel===0)return 0;
+ const i=channel-1;
+ if(mode==='base')return notes[i].key==='D3'?0:1;
+ if(solo>=0?solo!==i:state[i].mute)return 0;
+ return 10**(state[i].db/20)
+}
+function update(){
+ for(const id of ['ref','base','mix'])enabled(el(id),mode===id);
+ nodes.forEach((node,i)=>node.gain.setTargetAtTime(level(i),ctx.currentTime,.006));
+ controls.forEach(({row,slider,out,mute,only},i)=>{
+  const s=state[i];slider.value=s.db;out.textContent=dbLabel(s.db);
+  enabled(mute,s.mute);mute.textContent=s.mute?'Muted':'Mute';enabled(only,solo===i);
+  row.classList.toggle('off',solo>=0?solo!==i:s.mute)
+ });
+ const active=state.filter(s=>!s.mute).length;
+ el('summary').textContent=solo>=0?'Solo preview: '+notes[solo].key+' at '+notes[solo].ms+' ms':
+  active+' of '+notes.length+' strokes in your mix. Click a dB value to zero it.';
+ el('readout').value='C3 Studio Grand v4 | 0-1 s | stroke gain dB vs v4\n'+notes.map((n,i)=>
+  n.key+'@'+n.ms+'ms '+(state[i].mute?'OFF':state[i].db.toFixed(1))).join(' | ')
+}
+function decode(text){
+ const raw=Uint8Array.from(atob(text),v=>v.charCodeAt(0)),values=new DataView(raw.buffer);
+ const buffer=ctx.createBuffer(2,48000,48000);
+ for(let c=0;c<2;c++){
+  const d=buffer.getChannelData(c);
+  for(let i=0;i<48000;i++){
+   const f=Math.min(1,i/192,(47999-i)/192);
+   d[i]=values.getInt16(4*i+c*2,true)/32768*(.5-.5*Math.cos(Math.PI*f))
+  }
+ }
+ return buffer
+}
+function stop(){sources.forEach(s=>s.stop());sources=[];nodes=[];el('play').textContent='Play loop'}
+async function play(){
+ if(busy)return;
+ if(sources.length)return stop();
+ busy=true;
+ try{
+  ctx??=new AudioContext();await ctx.resume();
+  buffers??=pcm.map(decode);
+  const bus=ctx.createGain();bus.gain.value=10**(-8/20);bus.connect(ctx.destination);
+  origin=ctx.currentTime+.04;
+  buffers.forEach((b,i)=>{
+   const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=b;src.loop=true;
+   gain.gain.value=level(i);src.connect(gain).connect(bus);src.start(origin);sources.push(src);nodes.push(gain)
+  });
+  el('play').textContent='Stop'
+ }catch(e){stop();el('status').textContent=e.message}finally{busy=false}
+}
+el('play').onclick=play;
+for(const id of ['ref','base','mix'])el(id).onclick=()=>{mode=id;solo=-1;update()};
+el('clear').onclick=()=>{solo=-1;mode='mix';update()};
+el('reset').onclick=()=>{state=defaults();solo=-1;edit()};
+el('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText(el('readout').value);el('status').textContent='Copied. Paste it into chat.'}
+ catch{el('readout').select();el('status').textContent=document.execCommand('copy')?'Copied. Paste it into chat.':'Selected. Press Ctrl+C.'}
+};
+el('save').onclick=()=>{
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([el('readout').value],{type:'text/plain'}));
+ a.download='c3-opening-levels.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+document.onkeydown=e=>{
+ if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
+ const id={'1':'ref','2':'base','3':'mix'}[e.key];if(id)el(id).click();
+ if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();play()}
+};
+function tick(){
+ const pos=sources.length?Math.max(0,ctx.currentTime-origin)%1:0;
+ el('clock').textContent=pos.toFixed(3)+' s';el('fill').style.width=pos*100+'%';requestAnimationFrame(tick)
+}
+update();tick();
+</script></html>
