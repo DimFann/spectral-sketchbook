@@ -246,6 +246,55 @@ def piano_bank(events, renderer):
     return bank
 
 
+def fit_strengths(audio, events, bank):
+    """Estimate piano stroke strengths jointly from overlapping preview spectra."""
+    hop, half = 960, 1920
+    window = np.hanning(2*half)
+
+    def features(samples):
+        frames = np.lib.stride_tricks.sliding_window_view(samples, 2*half, axis=0)[::hop]
+        power = np.mean(abs(np.fft.rfft(frames*window))**2, axis=1)
+        return power[:, :321]
+
+    target = features(np.pad(audio, ((half,half),(0,0))))
+    residual = target.copy()
+    weight = 1/(target+.02*target.max()+1e-9)
+    tracks = []
+    # Store only frames that overlap each stroke, aligned to the reference hop.
+    for event in events:
+        c = event['choices'][0]
+        speed = c['hz']/(440*2**((c['midi']-69)/12))
+        key = bank[c['midi']]
+        sample = np.frombuffer(base64.b64decode(key), '<i2')/32768/.55
+        start = round(event['start']*RATE)
+        length = min(len(audio)-start, round((event['end']-event['start'])*RATE),
+                     int(len(sample)/speed))
+        t = np.arange(length)
+        y = np.interp(t*speed, np.arange(len(sample)), sample)*np.minimum(1,(length-t)/2400)
+        first = max(0,(start-half)//hop)
+        offset = half+start-first*hop
+        track = features(np.pad(y[:,None], ((offset,2*half),(0,0))))[:len(target)-first]
+        region = slice(first, first+len(track))
+        weighted = track*weight[region]
+        denom = max(1e-9, np.sum(weighted*track))
+        power = event['strength']**2
+        residual[region] -= power*track
+        tracks.append((region,track,weighted/denom))
+
+    # Approximate independent phases by adding powers. Coordinate descent
+    # lets an earlier stroke account for sustain under a later attack.
+    powers = np.array([e['strength']**2 for e in events])
+    for _ in range(6):
+        for i,(region,track,gradient) in enumerate(tracks):
+            if events[i]['edge']:
+                continue
+            delta = np.sum(gradient*residual[region])
+            updated = np.clip(powers[i]+delta, (.1*events[i]['strength'])**2, 1.)
+            residual[region] -= (updated-powers[i])*track
+            powers[i] = updated
+    return np.sqrt(powers)
+
+
 def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None, selections=None):
     if not (0 <= start and 0 < duration <= 30 and .1 <= sensitivity <= 5):
         raise ValueError('Choose a nonnegative start, up to 30 seconds and sensitivity from 0.1 to 5.')
@@ -264,6 +313,9 @@ def generate(source, output, start=0, duration=2, sensitivity=1, renderer=None, 
                 channels=audio.shape[1], sensitivity=sensitivity, events=events,
                 weightMeaning='Relative support among five candidates, uncalibrated')
     bank = piano_bank(events, renderer) if renderer else {}
+    if bank:
+        for event, strength in zip(events, fit_strengths(audio, events, bank)):
+            event['pianoStrength'] = round(float(strength), 5)
     page = Path(__file__).with_name('notes.html').read_text(encoding='utf8')
     payload = dict(data, reference=pcm(audio), piano=bank,
                    map=spectrogram_png(mag), selections=selections)

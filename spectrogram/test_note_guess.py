@@ -6,7 +6,7 @@ import wave
 
 import numpy as np
 
-from note_guess import RATE, extract, generate
+from note_guess import RATE, extract, generate, fit_strengths, pcm
 
 
 class NoteGuessTests(unittest.TestCase):
@@ -51,6 +51,19 @@ class NoteGuessTests(unittest.TestCase):
             events = extract(x[:,None])
             self.assertEqual([e['choices'][0]['note'] for e in events], ['A4','E5'])
             self.assertAlmostEqual(events[1]['start'], .5, delta=.03)
+
+    def test_piano_fit_accounts_for_an_earlier_sustained_key(self):
+        audio = np.zeros_like(self.t)
+        events, bank = [], {}
+        for midi, hz, start, gain in [(69,440,0,.3),(76,659.255,.4,.13)]:
+            bank[midi] = pcm(.55*self.tone(hz))
+            offset = round(start*RATE)
+            audio[offset:] += gain*self.tone(hz)[:RATE-offset]
+            events.append(dict(start=start,end=1,choices=[dict(hz=hz,midi=midi)],
+                               strength=.6,edge=False))
+        audio *= np.minimum(1,(1-self.t)/.05)
+        result = fit_strengths(audio[:,None], events, bank)
+        np.testing.assert_allclose(result,[.3,.13],atol=.01)
 
     def test_listening_page(self):
         with TemporaryDirectory() as tmp:
