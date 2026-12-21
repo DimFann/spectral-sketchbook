@@ -1,4 +1,6 @@
 #include "AudioEngine.h"
+#include "InstrumentPanel.h"
+#include "StrokeScore.h"
 #include "AudioCompute.h"
 #include "EditHistory.h"
 #include "PitchViewport.h"
@@ -727,10 +729,16 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     if(!smoke) discoverAudioBackends();
     setAudioBackend(smoke?AudioBackend::CPU:AudioBackend(savedPreferences.audioBackend));
     uint64_t observedBackendRevision=audioBackendRevision();
+    InstrumentPanel instruments(savedPreferences);
+    StrokeSource soundPage;
+    std::vector<char> scoreText(128*1024);
+    std::string scoreError;
+    bool scoreBusy=false,replaceScore=false;
     Preferences observedPreferences=savedPreferences;PreferencesWriter preferencesWriter(preferencesPath);
     Uint64 preferencesChangedAt=0,lastSaveAttempt=0;
     auto capturePreferences=[&]() {
         Preferences next=observedPreferences;
+        instruments.capture(next);
         next.audioBackend=int(audioBackend());
         next.pickerRotation=float(barrelPicker.rotation);next.pickerSnapNearest=barrelPicker.snapNearest;next.pickerFreeSpin=barrelPicker.freeSpin;
         next.colorVision=activeColorVision;next.drawBrush=drawBrush;next.eraserBrush=eraserBrush;next.eraseTool=eraseTool;
@@ -758,7 +766,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
     uint64_t renamingLayer=0,revealedLayer=0;bool focusLayerName=false;std::array<char,129> layerNameDraft{};
     std::array<Rect,5> toolControls;
     std::array<Rect,Spectrogram::maxLayers> layerTitleControls,layerMuteControls,layerVolumeControls,layerCardControls,layerVisibilityControls;
-    Rect brushPreviewControl,instrumentModeOption,instrumentPresetControl;
+    Rect brushPreviewControl,instrumentModeOption,instrumentPresetControl,scoreExampleControl,scoreAddControl;
     std::array<Rect,instrumentCount> instrumentPresetOptions;
     Rect viewMenuControl,debugMenuControl,dumpSampleValuesControl;
     Rect colorPickerControl,waveformControl,barrelKnobControl,barrelSnapControl,barrelSpinControl,layerAddControl,layerRemoveControl,layerMuteControl,phaseControl,spectrogramControl;
@@ -810,7 +818,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         std::optional<Spectrogram> document;
         std::shared_ptr<const SelectionClip> clipboard;
         TimeSelection selection;
-        bool changed=false,cancelled=false,deletedFloat=false;
+        bool changed=false,cancelled=false,deletedFloat=false,revoiced=false;
         std::string error;
     };
     std::future<SelectionResult> selectionJob;
@@ -1183,8 +1191,9 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         }
         if(selectionJob.valid() && selectionJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             auto completed=selectionJob.get();
-            if(completed.cancelled || selectionControl->cancelRequested) {pointer.selection=pendingSelection;status="Selection operation cancelled.";}
-            else if(!completed.error.empty()) {pointer.selection=pendingSelection;status="Selection operation failed: "+completed.error;}
+            const bool wasScore=scoreBusy;scoreBusy=false;
+            if(completed.cancelled || selectionControl->cancelRequested) {pointer.selection=pendingSelection;status=wasScore?"Stroke list cancelled.":"Selection operation cancelled.";}
+            else if(!completed.error.empty()) {pointer.selection=pendingSelection;status=(wasScore?"Stroke list failed: ":"Selection operation failed: ")+completed.error;}
             else {
                 if(completed.clipboard) selectionClipboard=std::move(completed.clipboard);
                 if(completed.changed) {pointer.history.begin(image);image=std::move(*completed.document);if(pointer.history.commit(image,true)) audio.requestRender(image);}
@@ -1193,7 +1202,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     floating.clear();lastAuditionedMove.reset();
                     if(!completed.changed) audio.requestRender(image,true);
                     status="Floating selection deleted; source gap kept.";
-                } else status="Selection ready.";
+                } else status=wasScore?"Stroke list applied.":completed.revoiced?"Stroke sound updated.":"Selection ready.";
             }
             if(completed.deletedFloat && floating.active()) floating.deleteRequested=false;
             if(exitAfterSelection) {exitAfterSelection=false;requestAction(DocumentAction::Exit);}
@@ -2621,6 +2630,22 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 else {
                     selectionCheck(std::filesystem::exists("smoke-sample-values.txt") && status.find("Sample values dumped to ")==0,"Debug menu must finish an asynchronous sample-values export");
                     selectionCheck(image.sameSnapshot(*beforeSampleDumpSmoke),"Diagnostic export must leave the unsaved document unchanged");
+                }
+            }
+            if(smokeDockStage==693) sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(scoreExampleControl));
+            if(smokeDockStage==694) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(scoreExampleControl));
+            if(smokeDockStage==696) {
+                selectionCheck(scoreText[0]!=0,"Stroke list example should populate the editor");
+                if(SDL_Surface* shot=SDL_RenderReadPixels(renderer,nullptr)) {SDL_SaveBMP(shot,"smoke-score.bmp");SDL_DestroySurface(shot);}
+                sendMouse(SDL_EVENT_MOUSE_BUTTON_DOWN,centerOf(scoreAddControl));
+            }
+            if(smokeDockStage==697) sendMouse(SDL_EVENT_MOUSE_BUTTON_UP,centerOf(scoreAddControl));
+            if(smokeDockStage==700) {
+                if(selectionJob.valid()) --smokeDockStage;
+                else {
+                    selectionCheck(!image.sameSnapshot(*beforeSampleDumpSmoke),"Stroke list should paint gestures");
+                    selectionKey(SDLK_Z);
+                    selectionCheck(image.sameSnapshot(*beforeSampleDumpSmoke),"One Undo must restore the pre-list document");
                     smokeDockVerified=true;
                 }
             }
@@ -2840,7 +2865,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{7,4});ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{5,2});
             ImGui::SetNextWindowSizeConstraints({180,image.selected().instrumentMode?280.0f:160.0f},{FLT_MAX,FLT_MAX});
             if(ImGui::Begin(image.selected().instrumentMode?"Instrument###Brush":"Brush###Brush",&showBrushPanel)) {
-                ImGui::Dummy({0,6});
+                if(!image.selected().instrumentMode) ImGui::Dummy({0,6});
                 ImGui::BeginChild("##brush-contents",{0,0});
                 ImGui::BeginDisabled(pointer.paintBusy() || editingBusy() || pendingDrawingMode || pendingAction!=DocumentAction::None || picker.busy());
                 auto& brush=activeBrush();
@@ -2851,39 +2876,101 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                     }
                 };
                 if(image.selected().instrumentMode) {
-                    auto& instrument=drawBrush.instrument;
-                    ImGui::TextUnformatted("Instrument (WIP)");
-                    ImGui::SetNextItemWidth(-1);
-                    bool presetOpen=ImGui::BeginCombo("##instrument",instrumentInfo(instrument.preset).name,ImGuiComboFlags_HeightLargest);
-                    instrumentPresetControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                    if(!presetOpen) instrumentTip("Choose the sound played by new gestures. Selecting a preset loads its sound controls and default waveform, keeping stereo pan. Existing paint keeps its sound. Drums trigger once per gesture; sustained instruments follow its drawn duration.");
-                    if(presetOpen) {
-                        constexpr std::array order={0,2,8,9,10,11,1,5,6,3,4,7,12,13,14};
-                        std::string_view category;
-                        for(int i:order) {
-                            const auto& info=instrumentInfo(i);
-                            if(category!=info.category) {category=info.category;ImGui::SeparatorText(info.category);}
-                            if(ImGui::Selectable(info.name,instrument.preset==i)) {
-                                instrument=InstrumentSettings::defaults(i);
-                                drawBrush.wave=instrumentDefaultWave(i,drawBrush.wave.pan());
-                            }
-                            instrumentPresetOptions[size_t(i)]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                            instrumentTip(info.description);
+                    instruments.draw(drawBrush,audio,instrumentTip,[&](bool kick) {
+                        auto& rect=kick?instrumentPresetOptions[1]:instrumentPresetControl;
+                        rect={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                    });
+                    ImGui::BeginDisabled(floating.active());
+                    if(ImGui::Button("Stroke list...") || (smoke && smokeDockStage==691)) {
+                        scoreError.clear();replaceScore=false;
+                        ImGui::OpenPopup("Stroke list");
+                    }
+                    ImGui::SetNextWindowSize({540,415},ImGuiCond_FirstUseEver);
+                    if(ImGui::BeginPopupModal("Stroke list",nullptr,ImGuiWindowFlags_NoSavedSettings)) {
+                        ImGui::Text("One sound for all notes  /  %s",instruments.presetName().c_str());
+                        ImGui::TextWrapped("Start and end in seconds, pitch (C4 or Hz), strength (0 to 1). One stroke per line. Overlap notes to make chords.");
+                        if(ImGui::Button("Read layer")) {
+                            try {
+                                auto text=layerScore(image.selected());
+                                if(text.size()>=scoreText.size()) throw std::runtime_error("List exceeds editor capacity.");
+                                std::copy(text.begin(),text.end(),scoreText.begin());scoreText[text.size()]=0;scoreError.clear();
+                            } catch(const std::exception& e) {scoreError=e.what();}
                         }
-                        ImGui::EndCombo();
+                        ImGui::SameLine();
+                        if(ImGui::Button("Example")) {
+                            std::snprintf(scoreText.data(),scoreText.size(),"0 1.25 C3 0.55\n0.15 1.1 G3 0.48\n0.3 1.4 E4 0.62\n");
+                            scoreError.clear();
+                        }
+                        scoreExampleControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                        ImGui::SameLine();
+                        if(ImGui::Button("Copy list")) ImGui::SetClipboardText(scoreText.data());
+                        ImGui::InputTextMultiline("##score",scoreText.data(),scoreText.size(),{-1,std::max(80.f,ImGui::GetContentRegionAvail().y-114)});
+                        ImGui::Checkbox("Replace all current layer contents",&replaceScore);
+                        ImGui::TextWrapped("Uses current controls and pan. Rebuilds full note tails. Undo as one action.");
+                        if(!scoreError.empty()) ImGui::TextWrapped("%s",scoreError.c_str());
+                        if(ImGui::Button(replaceScore?"Replace layer":"Add strokes")) {
+                            try {
+                                auto notes=parseScore(scoreText.data());
+                                pendingSelection=pointer.selection;scoreBusy=true;
+                                selectionControl=std::make_shared<ImportControl>();
+                                backgroundActivity.started(BackgroundActivity::Selection);
+                                selectionJob=std::async(std::launch::async,[document=image,notes=std::move(notes),brush=drawBrush,
+                                        replace=replaceScore,control=selectionControl]() mutable {
+                                    SelectionResult result;
+                                    try {
+                                        paintScore(document.selected(),notes,brush.instrument,brush.wave,replace,control.get());
+                                        document.lengthSamples=std::max(document.lengthSamples,document.selected().lengthSamples);
+                                        result.document=std::move(document);result.changed=true;
+                                    } catch(const ImportCancelled&) {result.cancelled=true;}
+                                      catch(const std::exception& e) {result.error=e.what();}
+                                    return result;
+                                });
+                                ImGui::CloseCurrentPopup();
+                            } catch(const std::exception& e) {scoreBusy=false;scoreError=e.what();}
+                        }
+                        scoreAddControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
+                        ImGui::SameLine();
+                        if(ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+                        ImGui::EndPopup();
                     }
-                    ImGui::TextWrapped(instrumentInfo(instrument.preset).sustained?"Draw to hold a note; height sets pitch.":"One gesture, one hit. Decay sets the tail.");
-                    float labelWidth=0;
-                    for(const auto& option:instrumentControls(instrument.preset)) labelWidth=std::max(labelWidth,ImGui::CalcTextSize(option.label).x);
-                    for(const auto& option:instrumentControls(instrument.preset)) {
-                        ImGui::SetNextItemWidth(std::max(40.0f,ImGui::GetContentRegionAvail().x-labelWidth-12));
-                        ImGui::SliderFloat(option.label,&(instrument.*option.value),option.minimum,option.maximum,option.format);
-                        instrumentTip(option.tooltip);
+                    ImGui::EndDisabled();
+                    ImGui::BeginDisabled(floating.active() || !image.selected().strokes);
+                    if(ImGui::Button("Apply sound to stroke...")) {
+                        soundPage=image.selected().strokes;
+                        ImGui::OpenPopup("Replace stroke sound");
                     }
-                    ImGui::TextWrapped("Barrel: tonal waveform and pan. New strokes only.");
-                    if(instrument.preset==int(InstrumentKind::Wind)) ImGui::TextWrapped("Reed: flute > clarinet > sax-like.");
-                    if(instrument.preset==int(InstrumentKind::Brass)) ImGui::TextWrapped("Bite: horn > trombone > trumpet-like.");
-                    ImGui::Separator();
+                    instrumentTip("Replace one original gesture's sound and pan. Keep its path, pressure, seed and clip bounds. Undo restores the previous sound.");
+                    if(ImGui::BeginPopup("Replace stroke sound")) {
+                        ImGui::TextDisabled("Original strokes, newest first");
+                        auto node=soundPage;
+                        int found=0,visited=0;
+                        if(soundPage!=image.selected().strokes && ImGui::Button("Newest")) soundPage=image.selected().strokes;
+                        for(;node && found<16 && visited++<128;node=node->inputs.empty()?nullptr:node->inputs.front()) {
+                            if(node->kind!=StrokeOp::Instrument) continue;
+                            auto& values=node->values;
+                            char label[120];
+                            std::snprintf(label,sizeof(label),"%.3f s   %.1f Hz   %s##%d",values[21],values[22],instrumentInfo(int(values[0])).name,++found);
+                            if(!ImGui::Selectable(label)) continue;
+                            pendingSelection=pointer.selection;
+                            selectionControl=std::make_shared<ImportControl>();
+                            status="Rebuilding stroke sound...";
+                            backgroundActivity.started(BackgroundActivity::Selection);
+                            selectionJob=std::async(std::launch::async,[document=image,node,brush=drawBrush,range=pendingSelection,control=selectionControl]() mutable {
+                                SelectionResult result;result.selection=range;result.revoiced=true;
+                                try {
+                                    replaceInstrumentSound(document.selected(),node,brush.instrument,brush.wave,control.get());
+                                    result.document=std::move(document);result.changed=true;
+                                } catch(const ImportCancelled&) {result.cancelled=true;}
+                                  catch(const std::exception& e) {result.error=e.what();}
+                                return result;
+                            });
+                            break;
+                        }
+                        if(!found) ImGui::TextDisabled("No instrument strokes on this page");
+                        if(node && ImGui::Button("Older")) soundPage=node;
+                        ImGui::EndPopup();
+                    } else soundPage.reset();
+                    ImGui::EndDisabled();
                 }
                 bool showShape=!image.selected().instrumentMode || ImGui::CollapsingHeader("Brush shape / eraser");
                 instrumentTip("Show brush Size and Hardness. In Instrument mode they shape spectral erasing; instrument drawing always follows the stroke center as one voice.");
@@ -2931,7 +3018,11 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
                 auto& opacityBrush=activeBrush();
                 if(ImGui::Checkbox(opacityRowWidth>=260?"Pressure controls Opacity":"Pressure Opacity",&opacityBrush.pressureOpacity)) pointer.finish(audio,image);
                 pressureControl={ImGui::GetItemRectMin(),ImGui::GetItemRectMax()};
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("When enabled, pressing the pen harder makes a new voice louder or removes more sound while erasing. Disable for full strength regardless of pressure. Mouse pressure is always 100%%. Existing voices do not change.");
+                if(ImGui::IsItemHovered() && image.selected().instrumentMode && !eraseTool) {
+                    ImGui::SetTooltip("%s",usesStrikePressure(drawBrush.instrument.preset)?
+                        "The strongest pressure in the stroke sets the whole strike. Disable for full strength.":
+                        "Pressure follows the stroke. Press harder to get louder, ease off to get softer. Disable for full strength.");
+                } else if(ImGui::IsItemHovered()) ImGui::SetTooltip("When enabled, pressing the pen harder makes a new voice louder or removes more sound while erasing. Disable for full strength regardless of pressure. Mouse pressure is always 100%%. Existing voices do not change.");
                 ImGui::EndDisabled();
                 ImGui::EndChild();
             }
@@ -3125,7 +3216,7 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
             else spectrumView.request(audio.samples());
         }
         ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Mode");ImGui::SameLine();ImGui::SetNextItemWidth(modeWidth);
-        constexpr const char* modeNames[]={"Notes (Logarithmic)","Spectrum (Linear)","Instrument (WIP)"};
+        constexpr const char* modeNames[]={"Notes (Logarithmic)","Spectrum (Linear)","Instrument"};
         int drawingMode=image.selected().drawingMode();
         ImGui::BeginDisabled(floating.active());
         bool modeOpen=ImGui::BeginCombo("##mode",modeNames[drawingMode]),modeChanged=false;
@@ -3573,7 +3664,8 @@ int run(bool smoke,bool performance=false,bool spectralPerformance=false,bool er
         ImGui::EndDisabled();
         std::string footerStatus=audio.available()?status:"Audio unavailable: "+audio.error;
         if(sampleDumpJob.valid()) footerStatus="Dumping sample values... "+std::to_string(int(sampleDumpControl->progress*100))+"%";
-        if(selectionJob.valid()) footerStatus=std::string("Working on selection ")+"|/-\\"[(SDL_GetTicks()/150)%4];
+        if(scoreBusy) footerStatus="Drawing strokes "+std::to_string(int(selectionControl->progress.load()*100))+"%  (Esc cancels)";
+        else if(selectionJob.valid()) footerStatus=std::string("Working on selection ")+"|/-\\"[(SDL_GetTicks()/150)%4];
         if(!footerStatus.empty()) {
             ImGui::SameLine();ImVec2 statusMin=ImGui::GetCursorScreenPos();
             float statusWidth=std::max(1.0f,ImGui::GetContentRegionAvail().x),statusHeight=ImGui::GetFrameHeight();

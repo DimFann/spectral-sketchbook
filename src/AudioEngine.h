@@ -1,5 +1,6 @@
 #pragma once
 #include "Spectrogram.h"
+#include "Instrument.h"
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <condition_variable>
@@ -20,6 +21,7 @@ public:
     void installImport(std::vector<float> audio,std::vector<float> right={},std::shared_ptr<StereoSynthesisCache> caches={});
     void seek(float seconds);
     void toggle();
+    void audition(InstrumentSettings settings,WaveMix wave,double hz);
     bool exportWav(const std::filesystem::path& path) const;
     std::shared_ptr<const std::vector<float>> samples() const {
         auto snapshot=pcm.load();return {snapshot,&snapshot->samples};
@@ -57,6 +59,10 @@ private:
     std::condition_variable changed;
     std::shared_ptr<const Spectrogram> pending;
     std::shared_ptr<StereoSynthesisCache> pendingCaches;
+    struct Preview {InstrumentSettings settings;WaveMix wave;double hz;};
+    std::optional<Preview> pendingPreview;
+    std::vector<float> previewSamples;
+    size_t previewCursor=0;
     bool quit=false;
     unsigned renderEpoch=0;
     std::thread worker;

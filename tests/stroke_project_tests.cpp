@@ -1,3 +1,4 @@
+#include "StrokeScore.h"
 #include "ProjectIO.h"
 #include "Instrument.h"
 #include "LassoEdit.h"
@@ -19,6 +20,26 @@ int main() {
         for(int channel:{-1,1}) check(synthesize(*opened.image,nullptr,channel)==synthesize(s,nullptr,channel),std::string(label)+": stereo sound differs");
         largest=std::max(largest,std::filesystem::file_size(path));return *opened.image;
     };
+    {
+        auto notes=parseScore("0 .22 C4 .7\n0,.25,Eb4,.5\n.1 .28 440 .62\n");
+        check(notes.size()==3 && std::abs(notes[1].hz-311.12698)<.001,"Score pitch parsing");
+        for(auto bad:{"","1 0 C4 1","0 1 X2 1","0 1 200 2","0 2 0 .5","0 1 C4 .5 junk"}) {
+            bool failed=false;
+            try {parseScore(bad);} catch(const std::exception&) {failed=true;}
+            check(failed,"Rejected invalid stroke list");
+        }
+        auto settings=InstrumentSettings::defaults(int(InstrumentKind::Grand));
+        auto wave=instrumentDefaultWave(settings.preset);
+        Spectrogram layer;layer.setDrawingMode(2);
+        paintScore(layer,notes,settings,wave,false);
+        auto loaded=roundtrip(layer,"single-preset score");
+        auto text=layerScore(loaded);
+        paintScore(loaded,parseScore(text),settings,wave,true);
+        check(synthesize(layer,nullptr,-1)==synthesize(loaded,nullptr,-1),"Read and replace score");
+        ImportControl stop;stop.cancelRequested=true;
+        try {paintScore(layer,notes,settings,wave,true,&stop);} catch(const ImportCancelled&) {}
+        check(layerScore(layer)==text,"Cancellation must preserve original gestures");
+    }
     Spectrogram blank;roundtrip(blank,"blank");check(std::filesystem::file_size(path)<100,"Blank projects should be tiny");
     Spectrogram paint;paint.lengthSamples=24000;
     auto before=paint;
@@ -41,6 +62,31 @@ int main() {
             auto tail=s;tail.truncateAfter(6000);roundtrip(tail,"trim instrument tail");
             tail.truncateBefore(517);roundtrip(tail,"trim instrument head");
         }
+    }
+    {
+        Spectrogram chord;chord.setDrawingMode(2);
+        auto grand=InstrumentSettings::defaults(int(InstrumentKind::Grand));
+        grand.vibrato=.45f;
+        auto wave=instrumentDefaultWave(grand.preset);
+        for(double hz:{110.,164.81,220.}) {
+            InstrumentPoint line[]={{.03,hz,.82f},{.31,hz,.82f}};
+            check(paintInstrument(chord,line,grand,wave,7182),"Grand chord stroke");
+        }
+        auto loaded=roundtrip(chord,"grand pedal chord");
+        auto left=synthesize(loaded,nullptr,-1);
+        check(left!=synthesize(loaded,nullptr,1),"Grand needs stereo body reflections");
+        auto target=loaded.strokes->inputs.front();
+        auto old=target->values;
+        loaded.stampProject(.1f,float(loaded.rowForHz(220)),.01f,6,0,.5f,true,{},0);
+        auto erased=roundtrip(loaded,"grand spectral erase");
+        auto original=synthesize(erased,nullptr,-1);
+        grand.character=.1f;grand.metal=.92f;
+        replaceInstrumentSound(loaded,target,grand,wave);
+        check(original!=synthesize(loaded,nullptr,-1),"Changing a past strike must change the sound");
+        auto edited=loaded.strokes->inputs.front()->inputs.front();
+        check(target->values==old && std::equal(old.begin()+20,old.end(),edited->values.begin()+20),"Editing must keep seed, path and previous version");
+        roundtrip(loaded,"edited grand chord");
+        check(std::filesystem::file_size(path)<2048,"Grand recipes should stay compact");
     }
     {
         std::vector<InstrumentPoint> dense;

@@ -201,14 +201,14 @@ bool gpuAddVoice(std::vector<float>& left,std::vector<float>& right,std::span<co
     if(offset<0||size_t(offset)+voice.size()>left.size()||left.size()!=right.size()||!manager().selected(voice.size())) return false;std::vector<float> l(left.size()),r(right.size());
     bool ok=dispatch(voice.size(),7,nullptr,[&](Task& task) {auto lb=task.input(left),rb=task.input(right),v=task.input(voice);task.run("addVoice",voice.size(),{mem(lb),mem(rb),mem(v),scalar(offset),scalar(int(voice.size())),scalar(pan>0?1-pan:1),scalar(pan<0?1+pan:1)});task.output(lb,std::span(l));task.output(rb,std::span(r));});if(ok) {left.swap(l);right.swap(r);}return ok;
 }
-bool gpuInstrument(std::span<const InstrumentPoint> path,const InstrumentSettings& settings,WaveMix wave,uint32_t seed,int /*offset*/,int count,std::vector<float>& output) {
+bool gpuInstrument(std::span<const InstrumentPoint> path,const InstrumentSettings& settings,WaveMix wave,uint32_t seed,int /*offset*/,int count,std::vector<float>& output,std::span<const float> strings) {
     // A single stateful voice has no useful parallelism; Automatic keeps this on CPU.
     if(audioBackend()==AudioBackend::CPU||audioBackend()==AudioBackend::Automatic||path.empty()) return false;std::vector<float> result(count);
     bool ok=dispatch(count,6,nullptr,[&](Task& task) {
         std::vector<double> times,pitches;std::vector<float> strengths;for(auto p:path) {times.push_back(p.seconds);pitches.push_back(p.hz);strengths.push_back(p.strength);}
         std::vector<float> s{settings.attack,settings.release,settings.brightness,settings.decay,settings.punch,settings.click,settings.noise,settings.metal,settings.spread,settings.character,settings.vibrato,settings.detune,settings.drive};
         std::vector<double> state(13,0);state[0]=state[1]=seed?double(seed)/4294967296.0:0;state[12]=seed?double(seed):double(0x6d2b79f5u);
-        auto t=task.input(times),p=task.input(pitches),v=task.input(strengths),params=task.input(s),tables=task.input(WaveOscillator::instance().exportTables()),st=task.input(state),out=task.bytes(size_t(count)*sizeof(float));
+        auto t=task.input(times),p=task.input(pitches),v=task.input(strengths),params=task.input(s),tables=task.input(WaveOscillator::instance().exportTables()),st=task.input(state),out=strings.empty()?task.bytes(size_t(count)*sizeof(float)):task.input(strings);
         int kind=std::clamp(settings.preset,0,instrumentCount-1);bool sustained=instrumentInfo(kind).sustained;double held=std::max(.04,path.back().seconds-path.front().seconds);
         for(int first=0;first<count;first+=1024) {task.run("instrumentVoice",1,{mem(t),mem(p),mem(v),scalar(int(path.size())),mem(params),scalar(wave),mem(tables),mem(st),mem(out),scalar(count),scalar(first),scalar(1024),scalar(kind),scalar(int(sustained)),scalar(held),scalar(path.front().seconds)});task.finish();}
         task.output(out,std::span(result));

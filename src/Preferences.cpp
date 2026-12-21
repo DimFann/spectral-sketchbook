@@ -1,3 +1,4 @@
+#include <sstream>
 #include "Preferences.h"
 #include "PitchViewport.h"
 #include "TimeViewport.h"
@@ -64,6 +65,28 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="draw.softness") number(value,p.drawBrush.softness,0,2);
         else if(key=="draw.pressure_opacity") boolean(value,p.drawBrush.pressureOpacity);
         else if(key=="draw.random_phase") boolean(value,p.drawBrush.randomPhase);
+        else if(key=="instrument.choice") p.instrumentChoice=value;
+        else if(key=="instrument.favorite") p.instrumentFavorites.emplace_back(value);
+        else if(key=="instrument.custom") {
+            std::istringstream row{std::string(value)};
+            row.imbue(std::locale::classic());
+            InstrumentPatch patch;
+            auto& w=patch.wave;
+            int id;
+            if(!(row>>std::quoted(patch.family)>>std::quoted(patch.name)>>id>>w.r>>w.g>>w.b>>w.triangleDensity)
+                || id<0 || id>=instrumentCount || patch.name.empty() || patch.name.size()>63
+                || !(w.r>=0 && w.g>=0 && w.b>=0 && w.triangleDensity>=-1 && std::abs(w.total()-1)<.0001f)) continue;
+            patch.settings=InstrumentSettings::defaults(id);
+            bool valid=false;
+            for(auto& factory:factoryInstruments())
+                if(factory.family==patch.family && factory.settings.preset==id) valid=true;
+            for(auto& control:instrumentControls(id)) {
+                float v;
+                if(!(row>>v) || !(v>=control.minimum && v<=control.maximum)) {valid=false;break;}
+                patch.settings.*control.value=v;
+            }
+            if(valid) p.customInstruments.push_back(std::move(patch));
+        }
         else if(key=="instrument.preset") integer(value,p.drawBrush.instrument.preset,0,instrumentCount-1);
         else if(key=="instrument.attack") number(value,p.drawBrush.instrument.attack,.001f,2);
         else if(key=="instrument.release") number(value,p.drawBrush.instrument.release,.01f,4);
@@ -194,6 +217,15 @@ bool Preferences::save(const std::filesystem::path& path,std::string& error) con
     constexpr std::array names={"select","brush","erase","sample","lasso"};
     for(size_t i=0;i<names.size();++i) out<<"hotkey."<<names[i]<<".key="<<toolHotkeys[i].key<<'\n'
         <<"hotkey."<<names[i]<<".modifiers="<<toolHotkeys[i].modifiers<<'\n';
+    out<<"instrument.choice="<<instrumentChoice<<'\n';
+    for(auto& favorite:instrumentFavorites) out<<"instrument.favorite="<<favorite<<'\n';
+    for(auto& patch:customInstruments) {
+        auto& w=patch.wave;
+        out<<"instrument.custom="<<std::quoted(patch.family)<<' '<<std::quoted(patch.name)<<' '<<patch.settings.preset
+           <<' '<<w.r<<' '<<w.g<<' '<<w.b<<' '<<w.triangleDensity;
+        for(auto& control:instrumentControls(patch.settings.preset)) out<<' '<<patch.settings.*control.value;
+        out<<'\n';
+    }
     out.close();
     bool ok=out.good();
     if(ok) {

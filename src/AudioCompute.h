@@ -32,7 +32,7 @@ bool gpuFftBatch(std::span<std::complex<float>>,int size,bool inverse,ImportCont
 bool gpuAnalyze(std::span<const float>,Spectrogram&,std::span<const int> columns,ImportControl*);
 bool gpuFilter(const Spectrogram&,bool filtered,int channel,int first,int last,std::vector<float>&,ImportControl*);
 bool gpuTranspose(std::span<const float>,int shift,bool linear,std::vector<float>&,ImportControl*);
-bool gpuInstrument(std::span<const InstrumentPoint>,const InstrumentSettings&,WaveMix,uint32_t seed,int offset,int count,std::vector<float>&);
+bool gpuInstrument(std::span<const InstrumentPoint>,const InstrumentSettings&,WaveMix,uint32_t seed,int offset,int count,std::vector<float>&,std::span<const float> strings);
 struct AudioMixInput {std::span<const float> samples;float gain=1;};
 bool gpuMix(std::span<const AudioMixInput>,int samples,std::vector<float>&,ImportControl* =nullptr);
 bool gpuAddVoice(std::vector<float>& left,std::vector<float>& right,std::span<const float> voice,int offset,float pan);

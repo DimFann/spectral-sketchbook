@@ -162,7 +162,7 @@ This reports cold/unchanged stereo renders, four live-size edits, recomputed ton
 
 For the five-second 1–2 kHz Notes/Spectrum benchmark, build and run `stroke_performance_bench` as described in the [performance report](stroke-synthesis-performance.md). It covers all four Notes waveforms and a blend, centered/panned output, painting versus synthesis, cache reuse, local/full edits, project reconstruction, and isolated envelope/pan optimization probes. The probes validate finite output, sample counts and maximum differences; they are excluded from the application. Timing results are observations rather than timing assertions in CTest.
 
-`stroke_project_tests` uses the application serializer and checks exact reconstructed canvas/stereo output across all 15 instruments, tool switches, phase seeds, canonical worker brush input, time deletion/copy/paste/moves, head/tail trims, partial erasing, lasso extraction/removal/movement, layers, shared geometry and clear. Dense smooth instrument input must reduce to its envelope endpoints before both live synthesis and saving. File-size budgets guard against accidental rendered payloads. Corruption, unsupported raw grids, atomic failure, old-format rejection and cancellation are covered.
+`stroke_project_tests` uses the application serializer and checks exact reconstructed canvas/stereo output across all 25 instrument engines, tool switches, phase seeds, canonical worker brush input, time deletion/copy/paste/moves, head/tail trims, partial erasing, lasso extraction/removal/movement, layers, shared geometry and clear. Dense smooth instrument input must reduce to its envelope endpoints before both live synthesis and saving. File-size budgets guard against accidental rendered payloads. Corruption, unsupported raw grids, atomic failure, old-format rejection and cancellation are covered.
 
 Historical grid/PCM persistence assertions in older DSP tests use `tests/GridProjectIO.*`, a test-only codec. They protect existing synthesis/cache behavior but do not provide application compatibility with old files. `file_tests` opens a newly generated stroke project through the actual background audio/cache preparation path.
 
@@ -173,3 +173,33 @@ Historical grid/PCM persistence assertions in older DSP tests use `tests/GridPro
 `process_memory_tests` validates native resident-byte queries and asynchronous publication by the sampler. The GUI smoke screenshots include the new bottom-left RAM readout; sampler queries never run on the input thread.
 
 Integration validation passed all 26 Windows test suites and the GUI smoke test. A separate Linux Release core build passed `notes_envelope_tests`, `process_memory_tests`, and `stroke_project_tests`.
+
+
+### Single-preset stroke lists
+
+With the local transcription and an unused output stem, run the following in PowerShell.
+
+```powershell
+.\build\Release\stroke_performance_bench.exe --score test_samples/yamaca-c3-studio-grand.txt "Studio Grand" build/c3-check 10
+```
+
+The final argument trims the project to ten seconds. Omit it to keep full releases. The tool paints through the same path as **Stroke list...**, saves a stroke-only project, checks both channels after reopening and writes a separate WAV. The score contains only note events. The recording is unnecessary for replay. Stroke project tests cover invalid rows, cancellation and rebuilding a layer. GUI smoke exercises Example, Add strokes and Undo.
+
+### Grand piano checks
+
+Use a Release build. From the repository root run the following commands, choosing an unused .ssk filename. The comparison command refuses to overwrite an existing project.
+
+```powershell
+.\build\Release\stroke_performance_bench.exe 7 piano
+.\build\Release\stroke_performance_bench.exe 3 piano cuda
+.\build\Release\stroke_performance_bench.exe 3 piano opencl
+.\build\Release\stroke_performance_bench.exe --piano-comparison build/Piano-comparison.ssk
+```
+
+The comparison plays the same six gestures on Classic Piano at zero seconds, Concert Grand at three seconds and Studio Grand at six seconds. It saves 18 editable strokes, reopens them and compares both channels exactly. Try replacing one original stroke with Warm Grand, undoing, redoing and reopening the saved result. The stroke project test also changes the middle voice of a pedal chord under a later spectral erase and checks the recorded path, seed, original branch and both replayed channels.
+
+The instrument benchmark reports voice generation and full painting with both channels synthesized. A level note and a continuous pitch glide exercise steady and changing oscillator frequencies. Explicit GPU runs include backend transfers. See the [performance report](stroke-synthesis-performance.md) for measured results.
+
+### Reference texture comparison
+
+Run `.\build\Release\stroke_performance_bench.exe --piano-texture build/Piano-texture` with an unused output stem. It creates a stroke project and verifies that both audio channels reconstruct exactly before writing a separate 48 kHz stereo WAV. The three five-second sections use identical gestures and velocities with Dry Grand, Concert Grand and Studio Grand. All pitches and times are defined in the benchmark. No reference WAV is required to run it. The chord approximates the register of the opening in `test_samples/yamaca-c3.wav`, without reproducing the performance. Compare at similar listening levels.

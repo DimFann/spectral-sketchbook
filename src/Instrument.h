@@ -1,9 +1,10 @@
 #pragma once
 #include "Spectrogram.h"
 #include <span>
+#include <string>
 
 namespace drawdaw {
-enum class InstrumentKind {Bass,Kick,Pluck,ClosedHat,OpenHat,Snare,Clap,Tom,Lead,Pad,Bell,ElectricPiano,Wind,Brass,NoiseFx,Count};
+enum class InstrumentKind {Bass,Kick,Pluck,ClosedHat,OpenHat,Snare,Clap,Tom,Lead,Pad,Bell,ElectricPiano,Wind,Brass,NoiseFx,Piano,Organ,Picked,Bowed,Mallet,Cymbal,FM,DryGrand,RoomGrand,Grand,Count};
 inline constexpr int instrumentCount=int(InstrumentKind::Count);
 struct InstrumentSettings {
     int preset=0; // Stable preference IDs; the original Bass/Kick/Pluck remain 0/1/2.
@@ -14,18 +15,31 @@ struct InstrumentSettings {
     bool operator==(const InstrumentSettings&) const = default;
     static InstrumentSettings defaults(int preset);
 };
+struct InstrumentPatch {
+    std::string family,name;
+    InstrumentSettings settings;
+    WaveMix wave;
+    bool operator==(const InstrumentPatch&) const = default;
+};
+const std::vector<InstrumentPatch>& factoryInstruments();
 struct InstrumentInfo {const char* name;const char* category;const char* description;bool sustained;};
 struct InstrumentControl {
     const char* label;float InstrumentSettings::*value;
     float minimum,maximum;const char* format;const char* tooltip;
 };
 const InstrumentInfo& instrumentInfo(int preset);
+inline bool usesStrikePressure(int preset) {
+    auto kind=InstrumentKind(preset);
+    return !instrumentInfo(preset).sustained || kind==InstrumentKind::Grand || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand || kind==InstrumentKind::Piano || kind==InstrumentKind::Picked;
+}
 std::span<const InstrumentControl> instrumentControls(int preset);
 WaveMix instrumentDefaultWave(int preset,float pan=0);
 struct InstrumentPoint {double seconds=0,hz=55;float strength=1;};
 std::vector<InstrumentPoint> canonicalInstrumentPath(std::span<const InstrumentPoint>);
-struct InstrumentVoice {int offset=0;std::vector<float> samples;};
+struct InstrumentVoice {int offset=0;std::vector<float> samples,side;};
 InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint>,const InstrumentSettings&,WaveMix,uint32_t seed=0);
+std::vector<double> instrumentRecipe(const InstrumentSettings&,WaveMix,uint32_t seed);
+void replaceInstrumentSound(Spectrogram&,StrokeSource,const InstrumentSettings&,WaveMix,ImportControl* control=nullptr);
 // One gesture is one voice. Points are sorted in timeline order; pointer event
 // density never retriggers the envelope. All rendering/analysis is worker-only.
 bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> points,

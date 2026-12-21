@@ -34,7 +34,7 @@ int main(int argc,char** argv) {
             std::vector<InstrumentPoint> path{{.01,220,.7f},{.07,440,1},{.12,550,.5f}};auto wave=instrumentDefaultWave(preset);
             setAudioBackend(AudioBackend::CPU);auto cpu=renderInstrumentVoice(path,settings,wave,9182);
             setAudioBackend(device.backend);auto before=audioComputeStats();auto actual=renderInstrumentVoice(path,settings,wave,9182);check(audioComputeStats().instrument>before.instrument,"GPU instrument did not dispatch");
-            float diff=error(actual.samples,cpu.samples);std::cout<<"Instrument "<<preset<<" error "<<diff<<'\n';check(diff<.00003f,"Instrument mismatch");
+            float diff=error(actual.samples,cpu.samples);if(!cpu.side.empty()) diff=std::max(diff,error(actual.side,cpu.side));std::cout<<"Instrument "<<preset<<" error "<<diff<<'\n';check(diff<.00003f,"Instrument mismatch");
         }
         for(bool linear:{false,true}) {
             std::vector<float> pcm(16000);for(size_t i=0;i<pcm.size();++i) pcm[i]=float(.1*std::sin(i*.1)+.03*std::cos(i*.3));

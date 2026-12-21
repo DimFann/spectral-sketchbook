@@ -26,8 +26,27 @@ AudioEngine::AudioEngine() {
         SynthesisCache left(-1),right(1);
         for(;;) {
             std::unique_lock lock(mutex);
-            changed.wait(lock,[this]{return quit || bool(pending);});
+            changed.wait(lock,[this]{return quit || pendingPreview || bool(pending);});
             if(quit) return;
+            if(pendingPreview) {
+                auto request=*pendingPreview;
+                pendingPreview.reset();
+                lock.unlock();
+                InstrumentPoint note[]={{0,request.hz,.85f},{.65,request.hz,.85f}};
+                auto voice=renderInstrumentVoice(note,request.settings,request.wave);
+                std::vector<float> stereo;
+                stereo.reserve(2*voice.samples.size());
+                for(size_t i=0;i<voice.samples.size();++i) {
+                    float side=voice.side.empty()?0:voice.side[i];
+                    stereo.push_back((voice.samples[i]+side)*request.wave.channelGain(-1));
+                    stereo.push_back((voice.samples[i]-side)*request.wave.channelGain(1));
+                }
+                SDL_LockAudioStream(stream);
+                previewSamples.swap(stereo);
+                previewCursor=0;
+                SDL_UnlockAudioStream(stream);
+                continue;
+            }
             auto image=std::move(pending);
             auto caches=std::move(pendingCaches);
             unsigned epoch=renderEpoch;
@@ -68,6 +87,11 @@ void AudioEngine::seek(float seconds) {
     if(stream) SDL_LockAudioStream(stream);
     cursor=std::clamp(int(seconds*Spectrogram::sampleRate),0,pcm.load()->contentEnd);
     if(stream) { SDL_ClearAudioStream(stream); SDL_UnlockAudioStream(stream); }
+}
+void AudioEngine::audition(InstrumentSettings settings,WaveMix wave,double hz) {
+    if(!stream) return;
+    {std::lock_guard lock(mutex);pendingPreview=Preview{settings,wave,hz};}
+    changed.notify_one();
 }
 void AudioEngine::toggle() {
     if(!stream) return;
@@ -116,6 +140,8 @@ void SDLCALL AudioEngine::feed(void* data, SDL_AudioStream* stream, int addition
             if(self.fadeRemaining>0 && --self.fadeRemaining==0) self.previousPcm.reset();
             ++pos;
         }
+        for(int i=0;i<2*n && self.previewCursor<self.previewSamples.size();++i)
+            buffer[i]+=targetGain*self.previewSamples[self.previewCursor++];
         SDL_PutAudioStreamData(stream,buffer.data(),n*frameBytes);
         remaining-=n;
     }

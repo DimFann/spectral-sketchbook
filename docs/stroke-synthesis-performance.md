@@ -157,3 +157,85 @@ against CPU across all DSP paths and all 15 instruments. Cross-backend output is
 numerically close, not required to be bit-identical. HIP still needs validation
 on AMD hardware. Raw session output is under `build/diagnostics/gpu-bench-*.csv`
 and `.log` (local build artifacts).
+
+
+## Grand piano update, 2026-12-21
+
+Windows x64 Release, Ryzen 7 5700X3D, GeForce RTX 5080. See [testing](testing.md#grand-piano-checks) for commands. Times are local observations in milliseconds, excluding one warm-up. These are worker costs, not stylus-to-speaker latency.
+
+The piano workload draws a one-second, 0.8-strength, 22% right-panned note at 220 Hz or a glide from 220 to 330 Hz. Both use factory defaults, including the natural release. The full measurement covers painting, analysis, mixing, transfers and both output channels. Voice-only timing excludes canvas analysis. Classic Piano is the previous Concert Grand recipe.
+
+| Backend | Runs | Classic voice | Grand voice | Classic full | Grand full | Classic glide full | Grand glide full |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Automatic | 5 | 9.71 | 9.38 | 41.37 | 40.57 | 42.36 | 42.93 |
+| CPU | 7 | 9.87 | 9.05 | 117.26 | 118.95 | 117.20 | 124.19 |
+| CUDA | 3 | 751.17 | 342.87 | 801.47 | 363.28 | 792.40 | 369.34 |
+| OpenCL | 3 | 1094.55 | 525.19 | 1144.38 | 555.00 | 1126.13 | 562.81 |
+
+Automatic kept sequential voice generation on the CPU and used CUDA for suitable parallel processing. This was the fastest measured configuration. Forced GPU modes run the stateful voice kernel in serial chunks. They are useful for parity testing but expensive for this workload. Interleaving four independent modal recurrences brought the initial CPU grand voice observation of 20.27 ms down to 9.05 ms. The CPU glide had a 5.96% higher full median than Classic and reached 161.60 ms in one run. Automatic glide differed by 0.57 ms. Long pedal tails and replaying many strokes will cost more than this single-note benchmark.
+
+### Five-second regression workload
+
+The standard 1?2 kHz run used `stroke_performance_bench.exe 3` before and after the grand changes. Cold synthesis medians in milliseconds follow.
+
+| Sound | Center before | Center after | Panned before | Panned after |
+| --- | ---: | ---: | ---: | ---: |
+| Notes sine | 85.66 | 78.20 | 164.42 | 170.43 |
+| Notes saw | 375.25 | 376.97 | 985.76 | 934.91 |
+| Notes square | 376.69 | 366.19 | 1006.88 | 861.75 |
+| Notes triangle | 372.60 | 379.62 | 931.76 | 850.42 |
+| Notes blend | 609.77 | 620.58 | 1315.01 | 1285.30 |
+| Spectrum | 158.15 | 168.43 | 327.78 | 323.30 |
+
+Random-phase sine measured 744.53 ms before and 754.34 ms after. Some cases rose, particularly centered Spectrum (+6.5%, after range 158.73?197.63 ms). The Notes and Spectrum rendering paths did not change. Three observations per case are insufficient to distinguish small differences from run variability. Dense probe errors were at most 2.99e-8 after the change. Both runs exercised edits, cache updates and project reconstruction. Local CSVs are in `build/piano-before.csv`, `build/piano-after.csv`, `build/grand3.csv` and `build/grand-{auto,cuda,opencl}.csv`.
+
+All 27 tests and GUI smoke passed. The grand CPU comparison on both CUDA and OpenCL measured a maximum absolute sample error of 1.49e-8. HIP was unavailable. The three-preset listening project used 2,932 bytes for 18 strokes and reproduced both channels exactly on CPU. The edited chord test covers pedal, stereo, a subsequent spectral erase, changing a middle stroke and reopening. No generated samples or masks are serialized.
+
+
+## Reference texture revision
+
+Same Release workstation, 48 kHz. The former grand is available as Dry Grand (engine 22), alongside the revised Grand (23). The seven-run Automatic benchmark kept the serial voice on CPU with CUDA available for parallel processing. Median times in milliseconds include transfers for the full paint and stereo measurements.
+
+| Model | Level voice | Level full | Glide voice | Glide full |
+| --- | ---: | ---: | ---: | ---: |
+| Dry Grand | 9.44 | 40.55 | 11.63 | 42.71 |
+| Revised Concert Grand | 11.70 | 46.17 | 13.19 | 47.22 |
+
+The additional excitation, denser soundboard and diffuse stereo reflections cost 5.62 ms per level stroke (14%) and 4.51 ms per glide (11%) in this workload. These are worker measurements for a one-second note, including its default release. Replacing an older stroke also replays layer history. Neither timing predicts playback latency or the cost of arbitrary pedal durations.
+
+The five-second 1?2 kHz CPU regression workload used three repetitions before and after. The table gives median fresh synthesis times in milliseconds. The Notes and Spectrum rendering code was unchanged. Mixed increases and decreases in this short run should be interpreted as observations only.
+
+| Sound | Center before | Center after | Panned before | Panned after |
+| --- | ---: | ---: | ---: | ---: |
+| Notes sine | 81.23 | 79.09 | 168.49 | 180.11 |
+| Notes saw | 372.91 | 382.59 | 955.10 | 855.74 |
+| Notes square | 363.21 | 380.30 | 933.86 | 841.46 |
+| Notes triangle | 363.03 | 368.77 | 914.66 | 815.13 |
+| Notes blend | 589.69 | 507.32 | 1268.33 | 1156.62 |
+| Spectrum | 172.11 | 167.07 | 389.06 | 328.41 |
+
+Maximum dense probe error after the revision was 2.98e-8. The benchmark exercised incremental edits, retained audio and reopening. All 27 tests passed, including GPU parity, pitch, pressure, phase and project replay. The stereo listening fixture reproduced both channels exactly from 21 gestures in 3,331 bytes. See [the acoustic measurements](instruments.md#comparing-the-texture) and [listening fixture instructions](testing.md#reference-texture-comparison). Local results are in `build/texture-before.csv`, `build/texture-after.csv` and `build/texture-auto2.csv`.
+
+## Grand release and single-preset replay
+
+Release on Ryzen 7 5700X3D and RTX 5080, Automatic backend. Run `stroke_performance_bench.exe 7 piano` for one second at 220 Hz, level or gliding to 330 Hz. Median milliseconds include transfers in the stereo paint columns.
+
+| Engine | Level voice | Level paint | Glide voice | Glide paint |
+| --- | ---: | ---: | ---: | ---: |
+| Room Grand (23) | 11.66 | 48.54 | 12.85 | 47.47 |
+| Grand (24) | 11.00 | 45.73 | 12.90 | 47.54 |
+
+The three-run five-second 1 to 2 kHz workload gave these cold audio medians in milliseconds. The Notes and Spectrum synthesis paths were unchanged. The small sample and overlapping ranges in the piano workload limit conclusions about speed.
+
+| Mode | Center before | Center after | Panned before | Panned after |
+| --- | ---: | ---: | ---: | ---: |
+| Sine | 79.40 | 83.79 | 170.70 | 173.13 |
+| Saw | 382.97 | 375.21 | 843.15 | 847.26 |
+| Square | 370.40 | 366.24 | 835.51 | 823.14 |
+| Triangle | 364.51 | 349.02 | 805.07 | 811.72 |
+| Blend | 504.59 | 502.87 | 1132.38 | 1148.34 |
+| Spectrum | 157.64 | 162.19 | 322.64 | 323.29 |
+
+For an isolated A4 held one second at strength 0.8, compare Room Grand with Concert Grand. In 150 ms Hann windows on the mono mix, power at 360-419 and 461-520 Hz relative to 420-460 Hz measured -35.3 dB for both during sustain. At 80 ms after key-up it measured -34.2 and -24.3 dB respectively. The new tail is quieter overall and less concentrated around the fundamental. This ratio also reflects the changing envelope. It measures neither perceived realism nor fidelity to a recorded piano.
+
+The local ten-second Studio Grand project stores 51 strokes in 8,159 bytes. Its separate stereo preview was generated after an exact two-channel reconstruction check. See [single-preset replay](testing.md#single-preset-stroke-lists).

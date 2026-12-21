@@ -36,6 +36,9 @@ struct Preferences {
     Brush drawBrush,eraserBrush{24,0.65f,true};
     bool eraseTool=false,loop=false,showSpectrogram=false,spectrumMode=false,suppressConversionWarning=false;
     bool instrumentMode=false;
+    std::string instrumentChoice;
+    std::vector<std::string> instrumentFavorites;
+    std::vector<InstrumentPatch> customInstruments;
     bool selectTool=false,lassoTool=false,showToolsPanel=true;
     int toolsEdge=0;
     float toolsX=80,toolsY=80;

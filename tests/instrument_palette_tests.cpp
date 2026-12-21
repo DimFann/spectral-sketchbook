@@ -12,6 +12,77 @@ int main() {
     auto folder=std::filesystem::temp_directory_path()/("instrument-palette-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directory(folder);
     std::vector<InstrumentPoint> note{{.1,220,.7f},{.55,220,.7f}};
+    std::set<std::string> ids,families;
+    Preferences library;
+    for(auto patch:factoryInstruments()) {
+        auto id=patch.family+"/"+patch.name;
+        families.insert(patch.family);
+        check(ids.insert(id).second,"Duplicate factory sound");
+        for(auto& c:instrumentControls(patch.settings.preset))
+            check(patch.settings.*c.value>=c.minimum && patch.settings.*c.value<=c.maximum,"Invalid factory control");
+        auto voice=renderInstrumentVoice(note,patch.settings,patch.wave,42);
+        check(power(voice.samples)>.001,"Silent factory preset");
+        patch.wave.left=patch.wave.right=0;
+        library.customInstruments.push_back(patch);
+    }
+    check(families.size()>=18 && ids.contains("Keys/Concert Grand") && ids.contains("Keys/Pipe Organ") &&
+          ids.contains("Keys/Harpsichord") && ids.contains("Hi-Hat/Open"),"Missing core sounds");
+    library.instrumentChoice="Keys/Concert Grand";
+    library.instrumentFavorites={"Keys/Concert Grand","Hi-Hat/Open"};
+    std::string libraryError;
+    check(library.save(folder/"prefs.ini",libraryError) && Preferences::load(folder/"prefs.ini")==library,"Instrument library must round trip");
+    for(auto kind:{InstrumentKind::Grand,InstrumentKind::Piano,InstrumentKind::Picked}) {
+        auto settings=InstrumentSettings::defaults(int(kind));
+        auto wave=instrumentDefaultWave(int(kind));
+        auto touch=note;
+        touch.front().strength=0;
+        auto normal=renderInstrumentVoice(note,settings,wave).samples;
+        check(renderInstrumentVoice(touch,settings,wave).samples==normal,"Zero-pressure contact must still play");
+        touch=note;touch.back().strength=0;
+        check(renderInstrumentVoice(touch,settings,wave).samples==normal,"Strike strength must survive pressure release");
+    }
+    // Long low-mid notes should keep their body after the attack, with a
+    // repeatable stereo field distinct from the dry instrument.
+    for(double hz:{146.83,174.61,220.}) {
+        InstrumentPoint held[]={{0,hz,.7f},{3,hz,.7f}};
+        auto render=[&](InstrumentKind kind) {
+            int id=int(kind);
+            return renderInstrumentVoice(held,InstrumentSettings::defaults(id),instrumentDefaultWave(id),0);
+        };
+        auto dry=render(InstrumentKind::DryGrand),grand=render(InstrumentKind::Grand);
+        auto energy=[](const InstrumentVoice& v,int start,int end) {
+            double sum=0;
+            for(int i=start;i<end;++i) sum+=double(v.samples[i])*v.samples[i];
+            return sum;
+        };
+        auto tail=[&](const InstrumentVoice& v){return energy(v,96000,120000)/energy(v,0,24000);};
+        check(tail(grand)>.035,"Grand body faded too quickly");
+        check(grand.side==render(InstrumentKind::Grand).side && power(grand.side)>0,"Room reflections must be deterministic");
+        check(grand.samples!=dry.samples,"New grand should differ from the original recipe");
+    }
+    {
+        // At release, energy should spread on both sides of the partial.
+        // Compare against the previous uniform fade with identical input.
+        InstrumentPoint line[]={{0,440,.8f},{1,440,.8f}};
+        auto spread=[&](InstrumentKind kind) {
+            int id=int(kind);
+            auto voice=renderInstrumentVoice(line,InstrumentSettings::defaults(id),instrumentDefaultWave(id));
+            double center=0,side=0;
+            for(int hz=360;hz<=520;hz+=5) {
+                double real=0,imag=0;
+                for(int i=0;i<7200;++i) {
+                    double w=.5-.5*std::cos(6.283185307179586*i/7199);
+                    double a=6.283185307179586*hz*i/48000;
+                    double v=w*voice.samples.at(51840+i);
+                    real+=v*std::cos(a);imag+=v*std::sin(a);
+                }
+                (std::abs(hz-440)<=20?center:side)+=real*real+imag*imag;
+            }
+            check(center>0 && voice.samples.back()==0,"Piano release must ring out then reach zero");
+            return side/center;
+        };
+        check(spread(InstrumentKind::Grand)>3*spread(InstrumentKind::RoomGrand),"Grand release lost its sidebands");
+    }
     std::set<std::string> names;
     std::vector<std::vector<float>> rendered;
     for(int preset=0;preset<instrumentCount;++preset) {
@@ -28,7 +99,7 @@ int main() {
             check(settings.*option.value>=option.minimum && settings.*option.value<=option.maximum,"Preset defaults must fit their controls");
             auto low=settings,high=settings;low.*option.value=option.minimum;high.*option.value=option.maximum;
             auto a=renderInstrumentVoice(note,low,wave,12345),b=renderInstrumentVoice(note,high,wave,12345);
-            if(a.samples==b.samples) {std::cerr<<info.name<<": "<<option.label<<'\n';check(false,"Every exposed instrument parameter must change the voice");}
+            if(a.samples==b.samples && a.side==b.side) {std::cerr<<info.name<<": "<<option.label<<'\n';check(false,"Every exposed instrument parameter must change the voice");}
             for(auto value:a.samples) check(std::isfinite(value),"Minimum control values must remain finite");
             for(auto value:b.samples) check(std::isfinite(value),"Maximum control values must remain finite");
         }

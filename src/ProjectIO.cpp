@@ -1,4 +1,5 @@
 #include "ProjectIO.h"
+#include "Instrument.h"
 #include <array>
 #include <bit>
 #include <chrono>
@@ -70,7 +71,7 @@ void validate(const StrokeOperation& node) {
         }break;
     case StrokeOp::Instrument:
         if(a.size()<24 || (a.size()-21)%3) fail("Invalid instrument path.");
-        integer(a[0],14);integer(a[20],UINT32_MAX);
+        integer(a[0],instrumentCount-1);integer(a[20],UINT32_MAX);
         for(size_t i=1;i<14;++i) if(a[i]<0 || a[i]>20) fail("Invalid instrument settings.");
         for(size_t i=14;i<19;++i) if(a[i]<0 || a[i]>4) fail("Invalid instrument waveform.");
         if(a[19]!=-1 && (a[19]<0 || a[19]>4)) fail("Invalid instrument waveform.");
@@ -123,6 +124,52 @@ struct Graph {
         }
     }
 };
+
+auto compileStrokes(const std::vector<StrokeSource>& nodes,std::vector<size_t> uses,ImportControl* control) {
+    std::unordered_map<const StrokeOperation*,size_t> indices;for(size_t i=0;i<nodes.size();++i) indices[nodes[i].get()]=i;
+    std::vector<std::optional<Spectrogram>> compiled(nodes.size());
+    for(size_t i=0;i<nodes.size();++i) {
+        if(control) {control->checkpoint();control->report(.1f+.7f*float(i)/float(nodes.size()));}
+        std::vector<Spectrogram> inputs;
+        for(const auto& dep:nodes[i]->inputs) inputs.push_back(*compiled.at(indices.at(dep.get())));
+        auto s=replayStrokeOperation(*nodes[i],inputs,control);s.strokes=nodes[i];compiled[i]=std::move(s);
+        for(const auto& dep:nodes[i]->inputs) {auto index=indices.at(dep.get());if(--uses[index]==0) compiled[index].reset();}
+        if(!uses[i]) compiled[i].reset();
+    }
+    return compiled;
+}
+}
+
+// Replace only the selected branch. Other layers and pasted copies keep their
+// immutable source nodes. Replay through the same path used by project loading.
+void replaceInstrumentSound(Spectrogram& layer,StrokeSource target,const InstrumentSettings& settings,
+                            WaveMix wave,ImportControl* control) {
+    if(!target || target->kind!=StrokeOp::Instrument) fail("Select an instrument stroke.");
+    auto root=strokeSource(layer);
+    std::vector<StrokeSource> chain;
+    for(auto node=root;node!=target;node=node->inputs.front()) {
+        if(node->inputs.empty()) fail("Stroke no longer belongs to this layer.");
+        chain.push_back(node);
+    }
+    auto replacement=std::make_shared<StrokeOperation>(*target);
+    auto& v=replacement->values;
+    auto recipe=instrumentRecipe(settings,wave,uint32_t(v.at(20)));
+    std::copy(recipe.begin(),recipe.end(),v.begin());
+    for(auto it=chain.rbegin();it!=chain.rend();++it) {
+        auto next=std::make_shared<StrokeOperation>(**it);
+        next->inputs.front()=replacement;
+        replacement=std::move(next);
+    }
+    Graph graph;graph.add(replacement);
+    std::vector<size_t> uses(graph.nodes.size());
+    for(auto& node:graph.nodes) for(auto& dep:node->inputs) ++uses[graph.indices.at(dep.get())];
+    ++uses.back();
+    auto compiled=compileStrokes(graph.nodes,std::move(uses),control);
+    auto& rebuilt=*compiled.back();
+    rebuilt.layerName=layer.layerName;rebuilt.layerIdentity=layer.layerIdentity;rebuilt.layerGain=layer.layerGain;
+    rebuilt.visible=layer.visible;rebuilt.muted=layer.muted;
+    rebuilt.layers=std::move(layer.layers);rebuilt.selectedLayer=layer.selectedLayer;
+    layer=std::move(rebuilt);
 }
 bool isProjectPath(const std::string& path) {
     auto dot=path.find_last_of('.');if(dot==std::string::npos) return false;
@@ -184,16 +231,7 @@ ProjectResult loadProject(const std::filesystem::path& path,ImportControl* contr
         if(in.peek()!=std::char_traits<char>::eof()) fail("Unexpected trailing project data.");
         for(auto references:uses) if(!references) fail("Project contains unused stroke objects.");
         if(control) control->phase=ImportPhase::Rendering;
-        std::unordered_map<const StrokeOperation*,size_t> indices;for(size_t i=0;i<nodes.size();++i) indices[nodes[i].get()]=i;
-        std::vector<std::optional<Spectrogram>> compiled(nodes.size());
-        for(size_t i=0;i<nodes.size();++i) {
-            if(control) {control->checkpoint();control->report(.1f+.7f*float(i)/float(nodes.size()));}
-            std::vector<Spectrogram> inputs;
-            for(const auto& dep:nodes[i]->inputs) inputs.push_back(*compiled.at(indices.at(dep.get())));
-            auto s=replayStrokeOperation(*nodes[i],inputs,control);s.strokes=nodes[i];compiled[i]=std::move(s);
-            for(const auto& dep:nodes[i]->inputs) {auto index=indices.at(dep.get());if(--uses[index]==0) compiled[index].reset();}
-            if(!uses[i]) compiled[i].reset();
-        }
+        auto compiled=compileStrokes(nodes,std::move(uses),control);
         Spectrogram project;
         for(size_t i=0;i<layers.size();++i) {
             auto& l=layers[i];auto s=*compiled[l.index];s.layerIdentity=Spectrogram::newLayerIdentity();s.layerName=std::move(l.name);s.layerGain=l.gain;s.muted=(l.flags&1)!=0;s.visible=(l.flags&2)!=0;

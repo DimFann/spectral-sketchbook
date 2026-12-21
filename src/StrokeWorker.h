@@ -29,6 +29,14 @@ public:
         auto renderInstrument=[&] {
             if(!instrumentPending || !before) return;
             image=*before;
+            // A strike has one velocity. Pen contact ramps up and the leftmost
+            // point may even be pen lift for a right-to-left gesture. Resolve
+            // the peak before path simplification and store it in the recipe.
+            if(usesStrikePressure(instrumentSettings.preset)) {
+                float peak=0;
+                for(auto& point:instrumentPath) peak=std::max(peak,point.strength);
+                for(auto& point:instrumentPath) point.strength=peak;
+            }
             changed=paintInstrument(image.selected(),instrumentPath,instrumentSettings,instrumentWave,instrumentSeed);
             if(changed) {
                 image.lengthSamples=std::max(image.lengthSamples,image.selected().lengthSamples);

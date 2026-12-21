@@ -98,6 +98,43 @@ int main() {
     }
     check(!worker.busy() && complete==2 && power(synthesize(queued))>0,"Queued instrument gestures must finish and retain sound");
     check(previewDamage,"Instrument previews must invalidate canvas and live audio before release");
+    // Drive the input worker so pressure resolution is tested before the
+    // timeline sort, path reduction, and recording of a new instrument stroke.
+    auto strike=[&](InstrumentKind kind,std::array<float,4> pressure,bool reverse=false,bool enabled=true) {
+        Spectrogram blank;blank.setDrawingMode(2);
+        auto point=p;
+        point.brush.instrument=InstrumentSettings::defaults(int(kind));
+        point.brush.pressureOpacity=enabled;
+        worker.begin(blank);
+        for(int i=0;i<4;++i) {
+            point.x=40.f+(reverse?3-i:i)*20.f;
+            point.pressure=pressure[i];
+            worker.point(point);
+        }
+        worker.end();
+        auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(std::chrono::steady_clock::now()<limit) {
+            for(auto& result:worker.poll()) if(result.complete) return synthesize(*result.image);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        check(false,"Timed out waiting for instrument pressure stroke");
+        return std::vector<float>{};
+    };
+    for(int id=0;id<instrumentCount;++id) {
+        auto kind=InstrumentKind(id);
+        if(instrumentInfo(id).sustained && kind!=InstrumentKind::Piano && kind!=InstrumentKind::RoomGrand && kind!=InstrumentKind::DryGrand && kind!=InstrumentKind::Grand && kind!=InstrumentKind::Picked) {
+            auto full=strike(kind,{1,1,1,1});
+            auto dynamic=strike(kind,{.25f,.55f,1,.35f});
+            check(power(dynamic)>0 && power(dynamic)<power(full),"Continuous voices must follow pressure changes");
+            check(strike(kind,{0,.25f,.2f,0},false,false)==full,"Disabled pressure must bypass continuous dynamics");
+            continue;
+        }
+        auto mouse=strike(kind,{1,1,1,1});
+        check(power(mouse)>0 && strike(kind,{.25f,.55f,1,0})==mouse,"Pen ramp must reach mouse strength");
+        check(strike(kind,{.02f,1,.4f,.01f},true)==mouse,"Reverse strokes must keep peak strength");
+        check(strike(kind,{.05f,.25f,.2f,0})==strike(kind,{.25f,.25f,.25f,.25f}),"Soft strikes must retain their dynamics");
+        check(strike(kind,{.03f,.25f,.2f,0},false,false)==mouse,"Disabled pressure must play at full strength");
+    }
     Preferences preferences;preferences.instrumentMode=true;preferences.drawBrush.instrument=InstrumentSettings::defaults(2);preferences.drawBrush.instrument.decay=1.3f;
     auto prefPath=pathOnDisk;prefPath+=".ini";
     check(preferences.save(prefPath,error) && Preferences::load(prefPath)==preferences,"Instrument settings must persist as brush preferences");

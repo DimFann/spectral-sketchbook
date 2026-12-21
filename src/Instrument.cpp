@@ -1,3 +1,5 @@
+#include "InstrumentModels.h"
+#include "GrandPiano.h"
 #include "Instrument.h"
 #include "AudioCompute.h"
 #include "SpectralImport.h"
@@ -40,18 +42,26 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
     if(input.empty()) return {};
     auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
     const bool sustained=instrumentInfo(settings.preset).sustained;
+    const bool grandVoice=kind==InstrumentKind::Grand || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand;
     auto path=canonicalInstrumentPath(input);
     if(path.empty() || std::none_of(path.begin(),path.end(),[](auto p){return p.strength>0;})) return {};
+    // A pen can report zero pressure on contact before its first live sample.
+    if((grandVoice || kind==InstrumentKind::Piano || kind==InstrumentKind::Picked) && path.front().strength==0)
+        path.front().strength=std::find_if(path.begin(),path.end(),[](auto p){return p.strength>0;})->strength;
     constexpr double rate=Spectrogram::sampleRate,pi=std::numbers::pi;
     double start=path.front().seconds,held=std::max(.04,path.back().seconds-start);
     double tail=sustained?settings.release:settings.decay;
+    if(grandVoice) tail+=3.*settings.vibrato;
     double duration=sustained?held+tail:std::max(held,tail+(kind==InstrumentKind::Clap?2*settings.spread:0));
     if((start+duration)*rate>double(std::numeric_limits<int>::max()-4096)) return {};
     int offset=int(std::round(start*rate)),count=std::max(1,int(std::ceil(duration*rate)));
     std::vector<float> accelerated;
-    if(gpuInstrument(path,settings,wave,seed,offset,count,accelerated)) {
+    // Shared modal excitation for both backends. No oscillator state survives the render.
+    std::vector<float> strings;
+    if(grandVoice) strings=grand::strings(path,settings,seed,count);
+    if(gpuInstrument(path,settings,wave,seed,offset,count,accelerated,strings)) {
         if(std::none_of(accelerated.begin(),accelerated.end(),[](float v){return v!=0;})) return {};
-        return {offset,std::move(accelerated)};
+        return grand::stereo(offset,std::move(accelerated),settings);
     }
     std::vector<float> voice(count);size_t segment=0;
     double phase=seed?double(seed)/4294967296.0:0,secondPhase=phase,filtered=0,noiseLow=0,noiseHigh=0;
@@ -76,8 +86,8 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
         double envelope=1,cutoff=200+settings.brightness*10000;
         if(sustained) {
             envelope=std::min(1.0,std::min(t,held)/std::max(.001f,settings.attack));
-            if(t>held) envelope*=std::max(0.0,1-(t-held)/std::max(.005,tail));
-            if(kind==InstrumentKind::Lead || kind==InstrumentKind::Wind || kind==InstrumentKind::Brass)
+            if(t>held && kind!=InstrumentKind::Grand) envelope*=std::max(0.0,1-(t-held)/std::max(.005,tail));
+            if(kind==InstrumentKind::Bowed || kind==InstrumentKind::Lead || kind==InstrumentKind::Wind || kind==InstrumentKind::Brass)
                 hz*=std::exp2(settings.vibrato*35/1200.0*std::sin(2*pi*5.5*t)*(1-std::exp(-t/.15)));
         } else {
             double decay=std::max(.02f,settings.decay);
@@ -155,6 +165,31 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
             raw=float((1-settings.noise)*raw+settings.noise*filteredNoise((30+settings.character*5000)*pitch,18000*pitch)*1.6);
             cutoff=(200+settings.brightness*16000)*pitch;break;
         }
+        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::Grand: {
+            strength=path.front().strength;
+            double hammer=settings.noise*(.3+settings.character)*filteredNoise(160,1600+5200*settings.character);
+            double body=strings[i]+hammer*std::exp(-t/.007);
+            double barrel=raw*std::exp(-2*t/(.001+settings.decay));
+            if(kind==InstrumentKind::Grand && t>held) barrel*=std::exp(-8*(t-held)/std::max(.005,tail));
+            raw=kind==InstrumentKind::Grand?float((1-settings.click)*body+settings.click*barrel):
+                float((1-settings.click)*body+settings.click*raw*std::exp(-2*t/(.001+settings.decay)));
+            break;
+        }
+        case InstrumentKind::Piano:case InstrumentKind::Organ:case InstrumentKind::Picked:
+        case InstrumentKind::Bowed:case InstrumentKind::Mallet:case InstrumentKind::Cymbal:case InstrumentKind::FM: {
+            using std::sin;using std::exp;
+            int engine=int(kind);
+            if(engine==15 || engine==17) strength=path.front().strength;
+            double expression=settings.punch,character=settings.character,noiseAmount=settings.noise,
+                decayTime=settings.decay,spreadAmount=settings.detune,metalAmount=settings.metal,
+                brightnessAmount=settings.brightness,fundamentalPhase=phase,barrelMix=settings.click;
+#define PART partial
+#define AIR filteredNoise
+            SKETCH_MODELS
+#undef AIR
+#undef PART
+            break;
+        }
         default:break;
         }
         double coefficient=1-std::exp(-2*pi*std::min(cutoff,rate*.45)/rate);
@@ -166,14 +201,17 @@ InstrumentVoice renderInstrumentVoice(std::span<const InstrumentPoint> input,con
         phase+=hz/rate;phase-=std::floor(phase);
     }
     if(std::none_of(voice.begin(),voice.end(),[](float v){return v!=0;})) return {};
-    return {offset,std::move(voice)};
+    return grand::stereo(offset,std::move(voice),settings);
+}
+std::vector<double> instrumentRecipe(const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
+    return {double(settings.preset),settings.attack,settings.release,settings.brightness,settings.decay,settings.punch,settings.click,settings.noise,settings.metal,settings.spread,settings.character,settings.vibrato,settings.detune,settings.drive,wave.r,wave.g,wave.b,wave.left,wave.right,wave.triangleDensity,double(seed)};
 }
 bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,const InstrumentSettings& settings,WaveMix wave,uint32_t seed) {
     auto path=canonicalInstrumentPath(input);
     if(path.empty() || layer.spectralMode) return false;
     auto rendered=renderInstrumentVoice(path,settings,wave,seed);
     if(rendered.samples.empty()) return false;
-    std::vector<double> recipe{double(settings.preset),settings.attack,settings.release,settings.brightness,settings.decay,settings.punch,settings.click,settings.noise,settings.metal,settings.spread,settings.character,settings.vibrato,settings.detune,settings.drive,wave.r,wave.g,wave.b,wave.left,wave.right,wave.triangleDensity,double(seed)};
+    auto recipe=instrumentRecipe(settings,wave,seed);
     for(auto p:path) {recipe.push_back(p.seconds);recipe.push_back(p.hz);recipe.push_back(p.strength);}
     StrokeRecording record(layer,StrokeOp::Instrument,std::move(recipe));
     auto& voice=rendered.samples;int offset=rendered.offset,count=int(voice.size());
@@ -185,7 +223,12 @@ bool paintInstrument(Spectrogram& layer,std::span<const InstrumentPoint> input,c
     int length=std::max(layer.lengthSamples,offset+count);
     left.resize(length);right.resize(length);
     float pan=wave.pan(),lg=pan>0?1-pan:1,rg=pan<0?1+pan:1;
-    if(!gpuAddVoice(left,right,voice,offset,pan)) for(int i=0;i<count;++i) {
+    if(!rendered.side.empty()) {
+        for(int i=0;i<count;++i) {
+            left[offset+i]=std::clamp(left[offset+i]+(voice[i]+rendered.side[i])*lg,-1.f,1.f);
+            right[offset+i]=std::clamp(right[offset+i]+(voice[i]-rendered.side[i])*rg,-1.f,1.f);
+        }
+    } else if(!gpuAddVoice(left,right,voice,offset,pan)) for(int i=0;i<count;++i) {
         left[size_t(offset)+i]=std::clamp(left[size_t(offset)+i]+voice[i]*lg,-1.0f,1.0f);
         right[size_t(offset)+i]=std::clamp(right[size_t(offset)+i]+voice[i]*rg,-1.0f,1.0f);
     }

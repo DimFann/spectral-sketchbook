@@ -43,3 +43,10 @@ Save and open run in background jobs. Save takes an immutable document snapshot,
 Version 1 currently limits files to 64 MiB, 100,000 operations, four million numeric parameters, 16 layers, 4,096-byte names, 24,576 canvas columns and a two-minute clip. These are resource bounds for reconstruction, not expected file sizes. Dense edits can take longer to reconstruct even when their source file is small. Incompatible versions, invalid numeric values, forward/cyclic dependencies, unused objects, truncation and trailing data are rejected. Opening is cancellable.
 
 The historical grid serializer exists under `tests/GridProjectIO.*` only, to retain DSP/cache regression coverage using old fixtures. It is not linked into the application and is not an alternate save path.
+
+
+### Grand piano and sound replacement
+
+Grand Piano uses engine ID 24 and the existing gesture layout. Room Grand preserves ID 23 with the previous string losses and release. Dry Grand preserves ID 22, including its original string decay and stereo reflection algorithm. Its body, pedal, stereo width and barrel blend use the metal, vibrato, spread and click parameter slots respectively. The previous acoustic piano stays at ID 15. Reopening a stroke requires a build that recognizes its engine ID. The factory preset name and library are unnecessary for playback.
+
+Replacing a gesture sound copies the affected path in the immutable operation graph, preserving the seed and canonical point triples. Replay uses the same compiler as project loading. Shared inputs and previous undo snapshots remain intact. The project contains only reachable recipes and operations.

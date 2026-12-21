@@ -1,3 +1,5 @@
+#include "StrokeScore.h"
+#include <fstream>
 #include "Spectrogram.h"
 #include "AudioCompute.h"
 #include "SynthesisCache.h"
@@ -134,7 +136,92 @@ void scenario(const std::string& name,bool linear,WaveMix wave,int repetitions,b
     std::cout<<std::flush;
 }
 }
+// A listening fixture made exclusively from gestures. Open and verify the
+// project before reporting its size, including both channels and every seed.
+int pianoComparison(const std::filesystem::path& file) {
+    if(std::filesystem::exists(file)) {std::cerr<<"Choose a new project filename.\n";return 4;}
+    Spectrogram song;song.setDrawingMode(2);
+    struct Note {double time,hz,end;float velocity;};
+    constexpr Note phrase[]={{0,110,1.92,.65f},{.25,220,1.86,.6f},{.5,329.628,1.8,.58f},
+                             {.75,493.883,1.12,.74f},{1.13,523.251,1.68,.82f},{1.68,659.255,2.56,.63f}};
+    int index=0;
+    for(auto name:{"Classic Piano","Concert Grand","Studio Grand"}) {
+        auto& presets=factoryInstruments();
+        auto patch=std::find_if(presets.begin(),presets.end(),[&](auto& item){return item.family=="Keys" && item.name==name;});
+        if(patch==presets.end()) return 4;
+        double start=3.*index++;
+        for(auto note:phrase) {
+            InstrumentPoint line[]={{start+note.time,note.hz,note.velocity},{start+note.end,note.hz,note.velocity}};
+            if(!paintInstrument(song,line,patch->settings,patch->wave,12345)) return 4;
+        }
+    }
+    std::string error;
+    if(!saveProject(file,song,error)) {std::cerr<<error;return 4;}
+    auto opened=loadProject(file);
+    if(!opened.image) {std::cerr<<opened.error;return 4;}
+    for(int channel:{-1,1}) if(synthesize(*opened.image,nullptr,channel)!=synthesize(song,nullptr,channel)) return 4;
+    std::cout<<"Verified 18 strokes, "<<std::filesystem::file_size(file)<<" bytes\n";
+    return 0;
+}
+// Audition the same voicing from the old and new models, including the
+// released sound. The WAV is a listening export, never a project dependency.
+int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,const char* preset=nullptr,double clipSeconds=0) {
+    auto project=stem;project+=".ssk";
+    auto wav=stem;wav+=".wav";
+    if(std::filesystem::exists(project) || std::filesystem::exists(wav)) return 4;
+    Spectrogram song;song.setDrawingMode(2);
+    size_t strokes=21;
+    if(score) {
+        std::ifstream in(score);
+        if(!in) throw std::runtime_error("Cannot open stroke list.");
+        auto notes=parseScore(std::string(std::istreambuf_iterator<char>(in),{}));
+        auto& all=factoryInstruments();
+        auto patch=std::find_if(all.begin(),all.end(),[&](auto& p){return p.name==preset;});
+        if(patch==all.end()) throw std::runtime_error("Unknown factory preset.");
+        song.layerName=patch->name;
+        paintScore(song,notes,patch->settings,patch->wave,false);
+        strokes=notes.size();
+        if(clipSeconds>0 && clipSeconds<song.seconds()) song.truncateAfter(int(std::round(clipSeconds*Spectrogram::sampleRate)));
+    } else {
+        struct Note {double time,hz,end;float velocity;};
+        constexpr Note phrase[]={{0,146.83,3.45,.44f},{.09,174.61,3.53,.6f},{.36,220,3.55,.57f},
+            {.56,440,3.18,.48f},{1.45,587.33,2.88,.36f},{1.74,880,3.03,.34f},{2.02,1760,3.65,.28f}};
+        int index=0;
+        for(auto name:{"Dry Grand","Concert Grand","Studio Grand"}) {
+            auto& presets=factoryInstruments();
+            auto patch=std::find_if(presets.begin(),presets.end(),[&](auto& item){return item.family=="Keys" && item.name==name;});
+            if(patch==presets.end()) return 4;
+            double start=5.*index++;
+            for(auto note:phrase) {
+                InstrumentPoint line[]={{start+note.time,note.hz,note.velocity},{start+note.end,note.hz,note.velocity}};
+                if(!paintInstrument(song,line,patch->settings,patch->wave,0)) return 4;
+            }
+        }
+    }
+    std::string error;
+    if(!saveProject(project,song,error)) {std::cerr<<error;return 4;}
+    auto opened=loadProject(project);
+    if(!opened.image) return 4;
+    auto left=synthesize(*opened.image,nullptr,-1),right=synthesize(*opened.image,nullptr,1);
+    if(left!=synthesize(song,nullptr,-1) || right!=synthesize(song,nullptr,1)) return 4;
+    constexpr int rate=Spectrogram::sampleRate;int frames=score?song.lengthSamples:rate*15;
+    left.resize(frames);right.resize(frames);
+    std::ofstream out(wav,std::ios::binary);
+    auto u16=[&](uint16_t v){char b[]={char(v),char(v>>8)};out.write(b,2);};
+    auto u32=[&](uint32_t v){u16(uint16_t(v));u16(uint16_t(v>>16));};
+    out.write("RIFF",4);u32(36+frames*4);out.write("WAVEfmt ",8);u32(16);u16(1);u16(2);
+    u32(rate);u32(rate*4);u16(4);u16(16);out.write("data",4);u32(frames*4);
+    for(int i=0;i<frames;++i) for(float v:{left[i],right[i]}) u16(uint16_t(int16_t(std::clamp(v,-1.f,1.f)*32767)));
+    std::cout<<"Verified "<<strokes<<" strokes, "<<std::filesystem::file_size(project)<<" bytes\n";
+    return out.good()?0:4;
+}
 int main(int argc,char** argv) {
+    if((argc==5 || argc==6) && std::string(argv[1])=="--score") {
+        try {return pianoTexture(argv[4],argv[2],argv[3],argc==6?std::stod(argv[5]):0);}
+        catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}
+    }
+    if(argc==3 && std::string(argv[1])=="--piano-texture") return pianoTexture(argv[2]);
+    if(argc==3 && std::string(argv[1])=="--piano-comparison") return pianoComparison(argv[2]);
     if(argc>3) {
         auto name=std::string(argv[3]);AudioBackend backend=name=="cuda"?AudioBackend::CUDA:name=="opencl"?AudioBackend::OpenCL:name=="hip"?AudioBackend::HIP:name=="auto"?AudioBackend::Automatic:AudioBackend::CPU;
         setAudioBackend(backend);if(!waitForAudioBackend(60000)) return 3;
@@ -142,6 +229,33 @@ int main(int argc,char** argv) {
         if(backend!=AudioBackend::CPU&&status.resolved==AudioBackend::CPU) return 3;
     }
     int repetitions=argc>1?std::max(1,std::atoi(argv[1])):3;
+    if(argc>2 && std::string(argv[2])=="piano") {
+        std::cout<<"case,median_ms,min_ms,max_ms\n";
+        for(auto kind:{InstrumentKind::RoomGrand,InstrumentKind::Grand}) {
+            auto settings=InstrumentSettings::defaults(int(kind));
+            auto wave=instrumentDefaultWave(int(kind),.22f);
+            for(bool glide:{false,true}) {
+                InstrumentPoint path[]={{0,220,.8f},{1,glide?330.:220.,.8f}};
+                std::string name=kind==InstrumentKind::Grand?"grand":"room";
+                name+=glide?"_glide":"_level";
+                Measurements voice{name+"/voice"},paint{name+"/paint_stereo"};
+                for(int i=-1;i<repetitions;++i) {
+                    auto start=Clock::now();
+                    auto audio=renderInstrumentVoice(path,settings,wave,123);
+                    if(audio.samples.empty()) return 4;
+                    if(i>=0) voice.add(elapsed(start));
+                    Spectrogram layer;layer.setDrawingMode(2);
+                    start=Clock::now();
+                    if(!paintInstrument(layer,path,settings,wave,123)) return 4;
+                    auto left=synthesize(layer,nullptr,-1),right=synthesize(layer,nullptr,1);
+                    if(left==right) return 4;
+                    if(i>=0) paint.add(elapsed(start));
+                }
+                voice.print();paint.print();
+            }
+        }
+        return 0;
+    }
     bool focus=argc>2 && std::string(argv[2])=="focus";
     bool probe=argc>2 && std::string(argv[2])=="probe";
     if(argc>2 && std::string(argv[2])=="linear") {

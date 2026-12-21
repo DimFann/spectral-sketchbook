@@ -1,0 +1,264 @@
+#pragma once
+#include "Instrument.h"
+#include <numbers>
+#include <array>
+
+namespace drawdaw::grand {
+constexpr double rate=Spectrogram::sampleRate,tau=2*std::numbers::pi;
+
+// A rotating, decaying mode. Recompute the rotation only as pitch changes,
+// avoiding per-sample trigonometry for every string and partial.
+struct Mode {
+    double ratio,gain,x,y,loss,dx=0,dy=0,level=0;
+    void tune(double hz) {
+        double cycles=ratio*hz/rate;
+        level=gain*std::clamp((.45-cycles)*20,0.,1.);
+        dx=std::cos(tau*cycles)*loss;
+        dy=std::sin(tau*cycles)*loss;
+    }
+    double tick() {
+        double old=x;
+        x=x*dx-y*dy;
+        y=y*dx+old*dy;
+        return level*y;
+    }
+};
+
+// Band-pass response of a damped body or undamped sympathetic string.
+// This is linear: the same bank acting on a chord is the sum of the
+// individual responses, so strokes need no shared mutable synthesis state.
+inline void resonate(std::span<const float> input,std::span<float> sum,double hz,double bandwidth,double gain) {
+    double r=std::exp(-tau*.5*bandwidth/rate),a=2*r*std::cos(tau*hz/rate),b=r*r;
+    double v1=0,v2=0;
+    for(size_t i=0;i<input.size();++i) {
+        double v=input[i]+a*v1-b*v2;
+        sum[i]+=float(gain*.5*(1-b)*(v-v2));
+        v2=v1;v1=v;
+    }
+}
+
+inline std::vector<float> strings(std::span<const InstrumentPoint> path,const InstrumentSettings& s,
+                                  uint32_t seed,int count) {
+    const bool damped=s.preset==int(InstrumentKind::Grand);
+    const bool acoustic=damped || s.preset==int(InstrumentKind::RoomGrand);
+    const double release=std::max(.005,s.release+3.*s.vibrato);
+    const int lift=damped?int(std::ceil(rate*std::max(.04,path.back().seconds-path.front().seconds))):count;
+    double key=path.front().hz;
+    double touch=1-s.punch*(1-path.front().strength);
+    double hardness=(.14+.86*s.character)*touch;
+    double stiffness=.00007+.00008*std::pow(key/440,1.45)+.00009*std::pow(70/key,1.3);
+    double lifetime=std::max(.1f,s.decay)*std::clamp(std::pow(220/key,.28),.28,1.55);
+    double drift=.0019*s.detune;
+    double phase=tau*seed/4294967296.;
+    double lowest=key;
+    for(auto point:path) lowest=std::min(lowest,point.hz);
+    std::vector<Mode> modes;
+    modes.reserve(64);
+    auto add=[&](double ratio,double gain,double damping,double angle) {
+        modes.push_back({ratio,gain,std::cos(angle),std::sin(angle),std::exp(-damping/rate)});
+    };
+    for(int n=1;n<=48;++n) {
+        double ratio=n*std::sqrt((1+stiffness*n*n)/(1+stiffness));
+        if(ratio*lowest>=.45*rate) break;
+        // Hammer position, contact duration and soundboard radiation shape the spectrum.
+        double strike=std::sin(n*.3926990817);
+        double gain=n==1?.76:1.28*strike/std::pow(n,.93)*
+            std::exp(-(n-1)/(.9+14*hardness)-key*n/(1600+9000*hardness));
+        if(acoustic) {
+            // A felt contact rolls off in absolute frequency as well as mode number.
+            // Avoid identical harmonic proportions in every register.
+            double hz=key*ratio;
+            double corner=1250+2050*hardness;
+            double contact=1/(1+std::pow(hz/corner,3.1));
+            double radiation=.92+.13*std::sin(hz*.051)+.09*std::cos(hz*.028);
+            if(n>1) gain*=contact*radiation*(1.12+.3*hardness);
+            else gain*=.93;
+        }
+        if(damped) {
+            // A bridge radiates the first few overtones of the lowest keys
+            // more effectively than their very low fundamental.
+            double bass=std::clamp((119-key)/78.,0.,1.);
+            if(n==1) gain*=1-.78*bass;
+            else if(n<=6) gain*=1+bass*(n==2?.95:.53);
+        }
+        if(std::abs(gain)<.00002) continue;
+        double damping=(1.65+.36*n+.013*n*n)/lifetime;
+        double angle=phase*n+.08*n;
+        if(acoustic) {
+            damping*=.67+.17*std::sin(key*ratio*.024)+.21*std::min(3.,key*ratio/1700);
+            angle+=.73*std::sin(key*ratio*.034)+.38*std::cos(n*3.7);
+        }
+        // The bright bridge mode sheds energy faster than the offset strings.
+        int strings=key<56 || n>10?1:key<132 || n>6?2:3;
+        if(acoustic && strings>1) {
+            // Unequal bridge losses keep unison beating from cancelling the
+            // whole body halfway through a long note. Upper modes settle first.
+            double offset=drift*(.68+.2*std::sin(key*.37+n*1.9));
+            add(ratio,.63*gain,damping*.79,angle);
+            add(ratio*(1+offset),gain*(strings==2?.37:.21),damping*1.61,angle+.22*n);
+            if(strings==3) add(ratio*(1-.81*offset),gain*.16,damping*1.28,angle-.14*n);
+            continue;
+        }
+        add(ratio,gain*(strings==1?1:.56),damping*(strings==1?1:1.75),angle);
+        if(strings>=2) add(ratio*(1+drift),gain*(strings==2?.44:.24),damping*.76,angle+.07);
+        if(strings==3) add(ratio*(1-.83*drift),gain*.2,damping*.92,angle-.09);
+    }
+    // Interleave four independent recurrences to avoid one long dependency
+    // chain per sample. Keep accumulation order identical on all backends.
+    while(modes.size()%4) modes.push_back({});
+    std::vector<float> dry(count);
+    size_t segment=0;
+    double previous=-1;
+    for(int first=0;first<count;) {
+        double time=path.front().seconds+first/rate;
+        while(segment+1<path.size() && path[segment+1].seconds<=time) ++segment;
+        auto a=path[segment],b=path[std::min(segment+1,path.size()-1)];
+        bool glide=a.hz!=b.hz;
+        int end=count;
+        if(b.seconds>a.seconds) end=std::min(count,first+std::max(1,int(std::ceil((b.seconds-time)*rate))));
+        if(glide) end=std::min(end,first+16);
+        bool settling=acoustic && first<.16*rate;
+        if(settling) end=std::min(end,first+64);
+        double hz=glide?a.hz*std::pow(b.hz/a.hz,(time-a.seconds+.5*(end-first-1)/rate)/(b.seconds-a.seconds)):a.hz;
+        if(settling) hz*=1+.0028*hardness*std::exp(-first/(.029*rate));
+        if(first<lift) end=std::min(end,lift);
+        if(first==lift) {
+            // Felt stops the bright modes sooner. Unison strings never land
+            // on the damper with identical losses. Leave the bridge ringing.
+            for(size_t i=0;i<modes.size();++i) {
+                auto& mode=modes[i];
+                double loss=(5.1+std::min(7.,mode.ratio*.85))*(.88+.19*std::sin(2.4*i+key*.09));
+                mode.loss*=std::exp(-loss/(release*rate));
+            }
+        }
+        if(hz!=previous || first==lift) for(auto& mode:modes) mode.tune(hz);
+        for(size_t m=0;m<modes.size();m+=4) {
+            auto a0=modes[m],a1=modes[m+1],a2=modes[m+2],a3=modes[m+3];
+            for(int i=first;i<end;++i) {
+                dry[i]+=float(a0.tick());dry[i]+=float(a1.tick());
+                dry[i]+=float(a2.tick());dry[i]+=float(a3.tick());
+            }
+            modes[m]=a0;modes[m+1]=a1;modes[m+2]=a2;modes[m+3]=a3;
+        }
+        previous=hz;first=end;
+    }
+    if(acoustic) {
+        // Excite the board with a short felt thump and a quieter, decaying
+        // band of unresolved modes. No steady noise source or recorded audio.
+        uint32_t state=seed^uint32_t(key*317)^0x6d2b79f5u;
+        double low=0,high=0,mid=0,air=0,contact=1,ring=1;
+        double ringLoss=std::exp(-1.8/(rate*lifetime));
+        double contactLoss=std::exp(-1/(rate*.026));
+        int index=0;
+        for(auto& sample:dry) {
+            if(index++==lift) ringLoss*=std::exp(-5/(release*rate));
+            state^=state<<13;state^=state>>17;state^=state<<5;
+            double force=state/2147483648.-1;
+            air+=.155*(force-air);
+            mid+=.116*(air-mid);
+            low+=.086*(mid-low);
+            high+=.018*(low-high);
+            sample+=float((low-high)*s.metal*(.58*ring+contact*(1.05+3*s.noise)));
+            contact*=contactLoss;ring*=ringLoss;
+        }
+    }
+    if(damped && lift<count) {
+        // Scatter energy from the vibrating bridge into sidebands at key-up.
+        // Two filtered modulation rates spread the spectrum around
+        // the actual partials. Without string energy this path stays silent.
+        // Feed forward only. The minimum 40 ms hold exceeds both tap offsets.
+        std::array<float,380> recent{};
+        for(int i=lift-379;i<lift;++i) recent[i%380]=dry[i];
+        uint32_t rng=seed^0x91e10da5u;
+        double fast=0,slow=0,bloom=1,build=std::exp(-14./(rate*release));
+        for(int i=lift;i<count;++i) {
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+            double force=rng/2147483648.-1.;
+            fast+=.014*(force-fast);
+            slow+=.0028*(force-slow);
+            bloom*=build;
+            double scattered=fast*recent[(i-127)%380]+1.8*slow*recent[(i-379)%380];
+            recent[i%380]=dry[i];
+            dry[i]+=float(5.3*s.metal*(1-bloom)*scattered);
+        }
+    }
+    auto result=dry;
+    if(s.metal>0) {
+        constexpr double board[]={103,151,216,294,413,622,914,1377,2160,3470};
+        if(acoustic) {
+            // Broad low modes couple the bass to the case. Narrow upper
+            // modes keep ringing after the initial hammer contact.
+            constexpr double modesHz[]={97,127,169,214,281,342,433,512,593,706,862,1041,1294,1558};
+            for(double hz:modesHz) resonate(dry,result,hz,11+hz*.036,(hz<640?.57:.27)*s.metal);
+        } else for(double hz:board) resonate(dry,result,hz,hz*.13,.52*s.metal);
+        if(s.vibrato>0) {
+            // Fixed equal-tempered scale. Only include strings near driven modes.
+            for(int midi=21;midi<=108;++midi) {
+                double hz=440*std::exp2((midi-69)/12.);
+                double harmonic=std::round(hz/key);
+                if(harmonic>=1 && harmonic<=12 && std::abs(hz-harmonic*key)<std::max(4.,.012*hz))
+                    resonate(dry,result,hz,1.1+hz*.001,.37*s.metal*s.vibrato);
+            }
+        }
+    }
+    return result;
+}
+
+// Four unequal acoustic paths with orthogonal scattering. Cross-feed
+// diffuses the early reflections, and every round trip loses treble.
+inline void room(InstrumentVoice& voice,const InstrumentSettings& s) {
+    auto& samples=voice.samples;
+    float width=(s.spread-.002f)/.038f;
+    if(width>0) voice.side.resize(samples.size());
+    constexpr int length[]={557,809,1153,1559};
+    std::array<float,4078> delay{};
+    int cursor[4]={};
+    float damp[4]={},wall=0;
+    for(size_t i=0;i<samples.size();++i) {
+        float dry=samples[i];
+        wall+=.28f*(dry-wall);
+        int at[]={cursor[0],557+cursor[1],1366+cursor[2],2519+cursor[3]};
+        for(int j=0;j<4;++j) {
+            damp[j]+=.41f*(delay[at[j]]-damp[j]);
+            if(++cursor[j]==length[j]) cursor[j]=0;
+        }
+        float a=damp[0]+damp[1],b=damp[0]-damp[1],c=damp[2]+damp[3],d=damp[2]-damp[3];
+        // Half-scaled Hadamard transform times a stable feedback gain.
+        delay[at[0]]=wall+.374f*(a+c);
+        delay[at[1]]=wall+.351f*(b+d);
+        delay[at[2]]=-wall+.319f*(a-c);
+        delay[at[3]]=wall+.293f*(b-d);
+        float wet=s.metal*std::min(1.f,float(samples.size()-1-i)/1440.f);
+        samples[i]=.88f*dry+.133f*wet*(b+c);
+        if(width>0) voice.side[i]=width*(.16f*wet*(a-d)+.055f*b*std::min(1.f,float(samples.size()-1-i)/480.f));
+    }
+}
+
+inline InstrumentVoice stereo(int offset,std::vector<float> mid,const InstrumentSettings& s) {
+    InstrumentVoice voice{offset,std::move(mid)};
+    if(s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::RoomGrand)) {
+        room(voice,s);
+        if(s.preset==int(InstrumentKind::Grand)) {
+            int n=int(voice.samples.size());
+            int fade=std::min(n,std::min(4800,int((s.release+3.*s.vibrato)*rate*.34)));
+            for(int i=0;i<fade;++i) {
+                float t=float(i)/fade,g=t*t*(3-2*t);
+                voice.samples[n-1-i]*=g;
+                if(!voice.side.empty()) voice.side[n-1-i]*=g;
+            }
+        }
+        return voice;
+    }
+    if(s.preset!=int(InstrumentKind::DryGrand) || s.spread<=.002f) return voice;
+    // Short opposed body reflections cancel on mono fold-down. Pan remains
+    // a subsequent operation, including complete isolation at either extreme.
+    auto& samples=voice.samples;
+    voice.side.resize(samples.size());
+    float width=(s.spread-.002f)/.038f;
+    for(size_t i=73;i<samples.size();++i) {
+        float reflection=.28f*samples[i-73]-(i>=193?.19f*samples[i-193]:0)+(i>=317?.12f*samples[i-317]:0);
+        voice.side[i]=width*reflection*std::min(1.f,float(samples.size()-1-i)/240.f);
+    }
+    return voice;
+}
+}
