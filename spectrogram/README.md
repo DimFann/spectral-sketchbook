@@ -132,4 +132,26 @@ At that pitch the script matches approximate A-weighted attack energy in two way
 
 Run `python spectrogram/score_check.py test_samples/chopin-ballade-1` to evaluate the local Frank Levy listening set. Use `--output report.json` to record individual misses or `--tolerance-ms 40` to tighten the timing window. The default is 60 ms and sensitivity 1.
 
-A corpus supplies `annotations.json` with an array of clips. Each clip contains `id`, `duration_s` and a list called `notes`. Its audio is `clips/<id>.wav`. Each note needs an integer MIDI key in `midi`, clip-relative `onset_ms` and an `alignment` of `supported` or `review`. Match each guess and expected attack at most once, allowing simultaneous notes. A top-five match checks alternative pitches for the same event. Supported-only counts repeat matching after excluding uncertain timings. Totals count notes, including individual keys in chords. The script evaluates the existing note_guess.extract pipeline without changing its choices. See the [Ballade and Yamaha results](../docs/note-guesser-evaluation.md).
+A corpus supplies `annotations.json` with an array of clips. Each clip contains `id`, `duration_s` and a list called `notes`. Its audio is `clips/<id>.wav`. Each note needs an integer MIDI key in `midi`, clip-relative `onset_ms` and an `alignment` of `supported` or `review`. Match each guess and expected attack at most once, allowing simultaneous notes. A top-five match checks alternative pitches for the same event. Supported-only counts repeat matching after excluding uncertain timings. Totals count notes, including individual keys in chords. By default the script evaluates the existing note_guess.extract pipeline without changing its choices. See the [Ballade and Yamaha results](../docs/note-guesser-evaluation.md).
+
+## Preset-assisted piano reconstruction
+
+Use a Release stroke bench from the same build as the instrument you intend to edit. Run these commands from the repository root. Choose a new output folder for each reconstruction.
+
+```powershell
+python spectrogram/preset_fit.py test_samples/yamaca-c3-reference-10s.wav --preset "C3 Close" --start 0 --duration 10 --output test_samples/close-trial
+python spectrogram/score_check.py test_samples/chopin-ballade-1 --preset "C3 Close" --output test_samples/close-trial/score-check.json
+build/Release/stroke_performance_bench.exe --score test_samples/close-trial/selected.txt "C3 Close" test_samples/close-trial/project 10
+```
+
+Both scripts accept --renderer for a different bench path. Each invocation generates 88 isolated two-second key previews in memory. The score check uses the proposed chords before full phrase selection. Running it without --preset gives the baseline. The reconstruction accepts 0.1 to 30 seconds. For project export use the preset and actual duration in report.json.
+
+The original, assisted, combined and local TXT scores have columns for clip-relative start, end, Hz and strength. Each WAV previews a complete stroke score. The selected.txt file contains the winning score. The JSON lists added and removed attacks as pairs of clip-relative seconds and MIDI key, plus the error, texture, stereo balance and signed band differences in dB. The bands span 25-125, 125-250, 250-500, 500-1000, 1000-2000 and 2000-4000 Hz. See the [method and limitations](../docs/note-guesser-evaluation.md#preset-assisted-pass).
+
+## One-page C3 listening review
+
+Run `python spectrogram/listening_review.py` after generating the local Showroom, Treble End and Close pages in `test_samples/c3-focus`. The generator reads their seven original takes, gains, descriptions and measurements. Open `test_samples/c3-focus/review.html` directly in a browser. It embeds the recordings for offline use, so keep it local.
+
+Select a passage or drag the waveform handles. Move the whole selection by dragging its middle. Switch tests to keep the same time range. Keys 1 through 7 select a take, M toggles mono and Escape stops playback. The reference is fixed at 1. Drag the handles on the other takes to rank a shortlist, use + or minus to add or remove a choice, or focus a handle and use the arrow keys. Each take has a note field. Mark No clear preference to clear the order and retain the comments.
+
+Feedback belongs to the exact range and test. Custom ranges with feedback remain in that test's menu. Copy feedback and Save TXT include all tests. Local browser storage can depend on the file location and browser settings, so save a text copy before moving or replacing the HTML.
