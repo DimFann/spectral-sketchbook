@@ -31,6 +31,23 @@ class NoteGuessTests(unittest.TestCase):
             self.assertEqual(len({c['note'] for c in choices}), 5)
             self.assertAlmostEqual(sum(c['weight'] for c in choices), 1, places=4)
 
+    def test_octave_needs_independent_evidence(self):
+        low, high = self.tone(220), self.tone(440)
+        together = (low + .8*high + .14*self.tone(660))[:, None]
+        self.assertEqual([e['choices'][0]['note'] for e in extract(together)], ['A3'])
+        split = extract(np.column_stack((low, high)))
+        self.assertEqual([e['choices'][0]['note'] for e in split], ['A3','A4'])
+        for event in split:
+            self.assertAlmostEqual(sum(c['weight'] for c in event['choices']), 1, places=4)
+
+    def test_restrike_over_decay(self):
+        t = self.t
+        x = self.tone(440)*(np.exp(-5*t)+(t>.43)*np.exp(-5*(t-.43)))
+        attacks = extract(x[:, None])
+        self.assertEqual([e['choices'][0]['note'] for e in attacks], ['A4','A4'])
+        self.assertAlmostEqual(attacks[1]['start'], .43, delta=.04)
+        self.assertLessEqual(attacks[0]['end'], attacks[1]['start'])
+
     def test_chord(self):
         x = sum(self.tone(hz) for hz in (261.63,329.63,392))
         events = extract(x[:,None])

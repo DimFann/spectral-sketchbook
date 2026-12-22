@@ -330,3 +330,28 @@ With `stroke_performance_bench.exe 3 piano`, the default grand bass voice measur
 For an isolated room comparison, run `--preview-score spectrogram/c3_fitted.txt "C3 Study" output.f32 2 "Room mix" 0` and repeat with 0.38. Use a fresh temporary output per run. Alternate order, skip the first pair and take seven measurements per setting. Including process startup, CPU voice rendering, stereo summation and output file I/O, the dry median was 234.8 ms (232.4-243.7) and the room median was 245.3 ms (240.3-275.6) for twelve strokes. This excludes editor cache creation. The 10.5 ms increase for this phrase includes generating the longer tails. It is not audio callback latency.
 
 The Release suite passed all 27 cases, including incremental and full rendering, phase, retained edits, preferences, stroke replacement and stereo reconstruction. CUDA and OpenCL passed on the RTX 5080. No HIP runtime was installed. The room is a shared CPU step after either voice backend. The C3 Study project reopened with both channels identical to the original render.
+
+## C3 response and microphone comparison
+
+The C3 response adds calculations during partial setup. The sample loop, number of soundboard filters and audio callback are unchanged. With the same 12-stroke score in spectrogram/c3_fitted.txt and a two-second --preview-score output, alternating preset order and skipping the first of eight runs gave the following CPU medians. The measurement includes process startup, room tails, mixing and file I/O.
+
+| Preset | Median ms | Range ms |
+| --- | ---: | ---: |
+| C3 Study | 240.97 | 237.58 to 252.63 |
+| C3 Close | 241.41 | 239.38 to 287.88 |
+| C3 Showroom | 243.51 | 240.86 to 254.56 |
+
+The five-second 1 to 2 kHz workload used stroke_performance_bench.exe 3 on the pre-change and updated Release executables. These are cold audio medians in milliseconds. A first concurrent run overlapped the project export and tests, so the table uses a repeat after those jobs finished.
+
+| Signal | Center before | Center after | Pan before | Pan after |
+| --- | ---: | ---: | ---: | ---: |
+| Sine | 78.1 | 77.7 | 165.4 | 184.6 |
+| Saw | 388.5 | 415.9 | 883.4 | 1003.2 |
+| Square | 389.7 | 496.8 | 894.9 | 870.2 |
+| Triangle | 378.1 | 367.4 | 817.3 | 823.7 |
+| Blend | 582.7 | 533.9 | 1230.2 | 1427.3 |
+| Spectrum | 158.0 | 159.4 | 325.3 | 358.5 |
+
+These short runs varied considerably. Centered square ranged from 382 to 520 ms in the second run. Several medians rose, particularly centered square and panned blend. Neither mode invokes the new piano response. These data cannot establish the cause of the changes or rule out a performance regression. The measured piano medians stayed within 1.1% of C3 Study.
+
+All 27 Release tests passed, including cache, phase, retained edit, pressure and save/reopen checks. CUDA and OpenCL ran on the RTX 5080. HIP was unavailable. The old C3 Study, Concert Grand and Treble End Grand previews matched the earlier binary sample for sample on the 12-stroke score. Both new ten-second projects reopened with exact stereo reconstruction.

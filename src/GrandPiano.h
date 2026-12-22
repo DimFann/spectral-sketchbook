@@ -41,7 +41,7 @@ inline void resonate(std::span<const float> input,std::span<float> sum,double hz
 // Keep this scaling in sync with the barrel release in AudioKernels.h.
 inline double treble(double hz) {return std::clamp((hz-800.)/800.,0.,1.);}
 inline bool extendedRelease(const InstrumentSettings& s) {
-    return s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::UnisonGrand) || s.preset==int(InstrumentKind::CoupledGrand);
+    return s.preset==int(InstrumentKind::C3) || s.preset==int(InstrumentKind::Grand) || s.preset==int(InstrumentKind::UnisonGrand) || s.preset==int(InstrumentKind::CoupledGrand);
 }
 inline double releaseTime(const InstrumentSettings& s,double hz) {
     double tail=s.release+3.*s.vibrato;
@@ -56,12 +56,18 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
     const double release=std::max(.005,releaseTime(s,path.front().hz));
     const int lift=damped?int(std::ceil(rate*std::max(.04,path.back().seconds-path.front().seconds))):count;
     double key=path.front().hz;
-    double touch=1-s.punch*(1-path.front().strength);
+    const bool c3=s.preset==int(InstrumentKind::C3);
+    // Pivot timbre at a medium strike. Pressure still scales the complete
+    // voice, including hammer and barrel, in the CPU and GPU output stages.
+    const float velocity=path.front().strength; // Retain the older voices' float touch arithmetic.
+    constexpr double pivot=.45,referenceExpression=.68;
+    double impact=c3?pivot+s.punch*(velocity-pivot):velocity;
+    double touch=c3?std::min(1.,1-referenceExpression*(1-pivot)+impact-pivot):1-s.punch*(1-velocity);
     double hardness=(.14+.86*s.character)*touch;
     double upper=coupled?treble(key):0;
     double energy=std::clamp((touch-.46)/.30,0.,1.);
     // Focus the additional motion on the lower and middle registers.
-    const bool wound=s.preset==int(InstrumentKind::Grand);
+    const bool wound=c3 || s.preset==int(InstrumentKind::Grand);
     const double bassWeight=wound?std::clamp((134.-key)/78.,0.,1.):0.;
     const double body=(wound || s.preset==int(InstrumentKind::UnisonGrand))?std::clamp((1200.-key)/680.,0.,1.):0.;
     double stiffness=.00007+.00008*std::pow(key/440,1.45)+.00009*std::pow(70/key,1.3);
@@ -133,13 +139,32 @@ inline std::vector<float> strings(std::span<const InstrumentPoint> path,const In
                 double scale=std::clamp((key-23)/32.,.25,1.);
                 // The hammer loses relative high-order leverage on longer
                 // strings. Compress the velocity response of those partials.
-                double leverage=scale*(.28+.69*s.punch)/(1+5.4*s.punch*path.front().strength);
+                double force=c3?referenceExpression:s.punch;
+                double leverage=scale*(.28+.69*force)/(1+5.4*force*impact);
                 leverage*=1.06+.24*std::clamp((hz-550)/340.,0.,1.);
                 double contact=.68*std::sin(.347*n)+.32*std::sin(.53*n);
                 double radiation=1/(1+std::pow(hz/(940+660*hardness),4));
                 double bodyMode=leverage*(.32+.68*std::abs(contact))*radiation*(.55+.85*hardness);
                 gain=std::lerp(gain,std::copysign(bodyMode,contact),weight);
             }
+        }
+        if(c3) {
+            // Smooth bridge admittance at the actual partial frequency.
+            // Two overlapping modes flank a region of lower coupling.
+            const double hz=key*ratio;
+            auto peak=[hz](double center,double width) {
+                double d=(hz-center)/width;
+                return 1/(1+d*d);
+            };
+            double response=.54*peak(392,24)+.46*peak(472,22)-.25*peak(438,18);
+            response+=.27*peak(565,60)-.14*peak(1050,310);
+            gain*=1+s.metal*response;
+            // The octave of a lower-mid string can sit on a strong board
+            // mode. Limit its leverage without flattening the treble keys.
+            if(n==2) gain*=1-.20*peak(410,70);
+            // Preserve the upper body of a firm strike as touch compression
+            // softens its low orders. Leave short treble fundamentals alone.
+            if(n>=5) gain*=1+.48*peak(2730,880)*std::clamp((key-85)/100.,0.,1.);
         }
         if(std::abs(gain)<.00002) continue;
         double damping=(1.65+.36*n+.013*n*n)/lifetime;

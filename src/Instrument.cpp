@@ -62,7 +62,7 @@ void resolveMicrophone(InstrumentSettings& s,WaveMix& wave,double hz) {
     };
     s.brightness=adjust(s.brightness,.68f,.40f+.38f*depth,0,1);
     s.attack=adjust(s.attack,.003f,.006f-.004f*depth,.001f,2);
-    if(s.preset>=int(InstrumentKind::DryGrand) && s.preset<=int(InstrumentKind::Grand)) {
+    if(s.preset>=int(InstrumentKind::DryGrand) && s.preset<=int(InstrumentKind::C3)) {
         s.metal=adjust(s.metal,.63f,.61f-.19f*depth,0,1);
         float width=std::lerp(.002f,(s.spread-.029f)+(.003f+.034f*nearKey),s.micWidth*scale);
         s.spread=std::clamp(std::lerp(s.spread,width,amount),.002f,.04f);
@@ -122,7 +122,7 @@ static InstrumentVoice renderDryVoice(std::span<const InstrumentPoint> input,con
     if(input.empty()) return {};
     auto kind=InstrumentKind(std::clamp(settings.preset,0,instrumentCount-1));
     const bool sustained=instrumentInfo(settings.preset).sustained;
-    const bool modalRelease=kind==InstrumentKind::Grand || kind==InstrumentKind::BridgeGrand || kind==InstrumentKind::CoupledGrand || kind==InstrumentKind::UnisonGrand;
+    const bool modalRelease=grand::extendedRelease(settings) || kind==InstrumentKind::BridgeGrand;
     const bool grandVoice=modalRelease || kind==InstrumentKind::RoomGrand || kind==InstrumentKind::DryGrand;
     auto path=canonicalInstrumentPath(input);
     if(path.empty() || std::none_of(path.begin(),path.end(),[](auto p){return p.strength>0;})) return {};
@@ -246,7 +246,7 @@ static InstrumentVoice renderDryVoice(std::span<const InstrumentPoint> input,con
             raw=float((1-settings.noise)*raw+settings.noise*filteredNoise((30+settings.character*5000)*pitch,18000*pitch)*1.6);
             cutoff=(200+settings.brightness*16000)*pitch;break;
         }
-        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::UnisonGrand:case InstrumentKind::Grand: {
+        case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::UnisonGrand:case InstrumentKind::Grand:case InstrumentKind::C3: {
             strength=path.front().strength;
             double hammer=settings.noise*(.3+settings.character)*filteredNoise(160,1600+5200*settings.character);
             double body=strings[i]+hammer*std::exp(-t/.007);

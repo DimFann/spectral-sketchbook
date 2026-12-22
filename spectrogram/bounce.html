@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attack comparison</title>
+<style>
+*{box-sizing:border-box}body{max-width:1020px;margin:auto;padding:3vh 22px;background:#0a111c;color:#edf4ff;font:15px/1.55 system-ui;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:5px 0}h1{letter-spacing:-1px}h2{font-size:19px}p,small{color:#b4c5db}small{font-size:13px}
+section{padding:18px;margin:16px 0;border:1px solid #2d4056;background:#121d2d;border-radius:14px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:12px 0}
+button,select{font:inherit;border:1px solid #455875;color:inherit;background:#1d2d43;padding:9px 12px;border-radius:8px;cursor:pointer}
+button:hover{border-color:#aed6ff}button[aria-pressed=true]{background:#143e42;color:#88efd3;border-color:#76d8c1}
+#events{display:grid;grid-template-columns:repeat(auto-fit,minmax(68px,1fr));gap:6px}
+#events button{padding:8px 0;font-weight:650}#events small{display:block;font-weight:400}
+#play{background:#ffcf89;color:#141a26;font-weight:bold;min-width:145px}
+#status,#review,#events button.flag small{color:#ffcf89}input{accent-color:#88efd3}
+table{width:100%;text-align:right;border-collapse:collapse}th,td{border-bottom:1px solid #30425b;padding:9px 5px;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}th{color:#aebed2;font-size:13px}td{color:#99ead3}
+#details{overflow:auto}#phrase button{flex:auto}a{color:#99ead3}footer{margin-bottom:24px}
+</style>
+<small id="file"></small><h1>Match the attack</h1>
+<p>Pick a strike. Listen for a jump in pitch or level between the recording and the piano.</p>
+<section><div id="events"></div>
+<div class="row"><h2 id="title"></h2><small id="review"></small></div>
+<div class="row"><select id="preset" aria-label="Preset"></select>
+<select id="ref" aria-label="Reference"><option value="1">Isolated attack</option><option value="0">Original recording</option></select>
+<select id="mode" aria-label="Level method"><option value="0">Volume adjustment</option><option value="1">Stroke pressure</option></select></div>
+<div class="row"><button id="play">Play pair</button><button id="solo">Piano only</button><button id="stop">Stop</button><label><input type="checkbox" id="loop" checked> Repeat</label><strong role="status" id="status"></strong></div>
+<p>Volume adjustment keeps the strike at 45% pressure. Stroke pressure changes the instrument's tone as it matches level. Both target the isolated attack. The original recording includes the surrounding chord.</p></section>
+<section><h2>Two ways to match level</h2><div id="details"><table><thead><tr><th>Preset</th><th>Pitch</th><th>Gain</th><th>Pressure</th><th>Shape at 45%</th><th>Shape after pressure</th></tr></thead><tbody></tbody></table></div>
+<p id="peaks"></p><p id="alts"></p>
+<small>Shape measures overlap of the strongest frequency peaks, from 0 to 1. Amber times have review flags. Very short notes and simultaneous attacks can give ambiguous results.</small></section>
+<section><h2>Hear the fresh guesses together</h2><div class="row" id="phrase"></div>
+<p>These RMS-matched sketches start without preceding notes. They use pressure matching and estimated holds of up to 550 ms. Missing tails and additional notes affect the comparison.</p></section>
+<footer><a href="matches.csv">Measurements CSV</a> &nbsp; <a href="measurements.json">Ranked guesses JSON</a></footer>
+<script>
+const data=/*DATA*/,el=id=>document.getElementById(id);
+let index=0,ctx,source,serial=0;
+el('file').textContent=data.file+'   /   '+data.start+' to '+(data.start+data.duration).toFixed(3)+' s';
+function add(parent,text,fn){
+ const b=document.createElement('button');b.textContent=text;b.onclick=fn;el(parent).append(b);return b;
+}
+data.presets.forEach(s=>el('preset').add(new Option(s)));
+const preset=()=>el('preset').selectedIndex;
+const buttons=data.events.map((e,i)=>add('events','',()=>{index=i;show();play()}));
+['Recording',...data.presets].forEach((s,i)=>add('phrase',s,()=>play('phrase',i)));
+function show(){
+ stop();
+ const event=data.events[index];
+ buttons.forEach((b,i)=>{
+  const e=data.events[i],small=document.createElement('small');
+  b.setAttribute('aria-pressed',i===index);b.classList.toggle('flag',!!e.review.length);
+  b.textContent=e.results[preset()].note;small.textContent=e.start.toFixed(3);b.append(small);
+ });
+ el('title').textContent=event.start.toFixed(3)+' s  /  '+Math.round(event.seconds*1000)+' ms';
+ el('review').textContent=event.review.join(' / ');
+ const tbody=document.querySelector('tbody');tbody.replaceChildren();
+ for(const r of event.results){
+  const row=tbody.insertRow();
+  for(const t of [r.preset,r.note+' '+r.hz.toFixed(1)+' Hz',r.gain_db.toFixed(1)+' dB',(r.strength*100).toFixed(1)+'%',r.gain_similarity,r.pressure_similarity])
+   row.insertCell().textContent=t;
+ }
+ el('peaks').textContent='Rising peaks in Hz  '+event.peaks.join(', ');
+ el('alts').textContent='Next choices  '+event.results[preset()].candidates.slice(1,4).map(c=>c.note+' ('+c.hz.toFixed(1)+' Hz)').join('  /  ');
+}
+function stop(){
+ ++serial;if(source){source.stop();source=null}
+ el('status').textContent='';
+}
+async function play(mode='pair',which=0){
+ stop();const ticket=serial;
+ try{
+ ctx??=new AudioContext();await ctx.resume();
+ const clips=data.clips[index],selected=clips[2+2*preset()+Number(el('mode').value)];
+ const inputs=mode==='phrase'?[data.phrases[which]]:mode==='pair'?[clips[+el('ref').value],selected]:[selected];
+ const decoded=await Promise.all(inputs.map(s=>ctx.decodeAudioData(Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer)));
+ if(serial!==ticket)return;
+ const n=decoded[0].length,gap=Math.round(ctx.sampleRate*(mode==='phrase' ? .15 : .23));
+ const buffer=ctx.createBuffer(2,(n+gap)*decoded.length,ctx.sampleRate);
+ decoded.forEach((d,i)=>{
+  for(let ch=0;ch<2;ch++){
+   const a=d.getChannelData(ch%d.numberOfChannels),dst=buffer.getChannelData(ch);
+   for(let j=0;j<n;j++)dst[i*(n+gap)+j]=a[j]*Math.min(1,j/96,(n-1-j)/144);
+  }
+ });
+ source=ctx.createBufferSource();source.buffer=buffer;source.loop=el('loop').checked;source.connect(ctx.destination);
+ const start=ctx.currentTime;source.onended=()=>{if(ticket===serial)stop()};source.start(start);
+ function tick(){
+  if(ticket!==serial)return;
+  const t=(ctx.currentTime-start)%buffer.duration;
+  el('status').textContent=mode==='phrase'?(which?data.presets[which-1]:'Recording'):mode==='pair'&&t<(n+gap)/ctx.sampleRate?'Reference':data.presets[preset()];
+  requestAnimationFrame(tick);
+ }
+ tick();
+ }catch(err){if(ticket===serial)el('status').textContent=err.message}
+}
+el('play').onclick=()=>play();el('solo').onclick=()=>play('solo');el('stop').onclick=stop;
+el('loop').onchange=()=>{if(source)source.loop=el('loop').checked};
+for(const id of ['preset','ref','mode'])el(id).onchange=()=>{show();play()};
+document.onkeydown=e=>{
+ if(e.key==='Escape')stop();
+ if(e.target.tagName==='SELECT'||e.repeat)return;
+ if(['ArrowRight','ArrowLeft'].includes(e.key)){
+  e.preventDefault();buttons[(index+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length].click();
+ }
+};
+show();
+</script></html>

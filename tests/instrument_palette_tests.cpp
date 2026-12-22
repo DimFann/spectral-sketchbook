@@ -35,7 +35,7 @@ int main() {
     for(auto& c:recordingControls()) library.customInstruments.front().settings.*c.value=recording.*c.value;
     std::string libraryError;
     check(library.save(folder/"prefs.ini",libraryError) && Preferences::load(folder/"prefs.ini")==library,"Instrument library must round trip");
-    for(auto kind:{InstrumentKind::Grand,InstrumentKind::Piano,InstrumentKind::Picked}) {
+    for(auto kind:{InstrumentKind::C3,InstrumentKind::Grand,InstrumentKind::Piano,InstrumentKind::Picked}) {
         auto settings=InstrumentSettings::defaults(int(kind));
         auto wave=instrumentDefaultWave(int(kind));
         auto touch=note;
@@ -44,6 +44,21 @@ int main() {
         check(renderInstrumentVoice(touch,settings,wave).samples==normal,"Zero-pressure contact must still play");
         touch=note;touch.back().strength=0;
         check(renderInstrumentVoice(touch,settings,wave).samples==normal,"Strike strength must survive pressure release");
+    }
+    // With Expression off the pen scales a fixed hammer strike, even on
+    // wound strings. Test the stereo path including the extra room.
+    for(double hz:{49.,392.,1320.}) {
+        auto s=InstrumentSettings::defaults(int(InstrumentKind::C3));
+        s.punch=0;s.roomMix=.6f;s.micSide=1;
+        auto wave=instrumentDefaultWave(s.preset);
+        auto play=[&](float pressure) {
+            InstrumentPoint points[]={{0,hz,pressure},{.2,hz,pressure}};
+            return renderInstrumentVoice(points,s,wave,42);
+        };
+        auto full=play(1),half=play(.5f);
+        for(size_t i=0;i<full.samples.size();++i)
+            check(std::abs(half.samples[i]*2-full.samples[i])<1e-6f &&
+                  std::abs(half.side[i]*2-full.side[i])<1e-6f,"C3 pressure must scale a fixed strike");
     }
     // Long low-mid notes should keep their body after the attack, with a
     // repeatable stereo field distinct from the dry instrument.

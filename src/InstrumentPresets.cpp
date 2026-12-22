@@ -29,7 +29,8 @@ constexpr std::array<InstrumentInfo,instrumentCount> catalog={{{"Bass","Synths",
     {"Bridge Grand","Keys","Earlier release with a short, diffuse damper response.",true},
     {"Stage Grand","Keys","Previous grand with a steadier midrange and extended treble.",true},
     {"Unison Grand","Keys","Earlier grand with lighter upper partials on the wound strings.",true},
-    {"Grand Piano","Keys","Hammer, unison strings and a resonant soundboard. Pedal lets the strings ring past the stroke.",true}}};
+    {"Grand Piano","Keys","Hammer, unison strings and a resonant soundboard. Pedal lets the strings ring past the stroke.",true},
+    {"C3 Grand","Keys","Pressure sets level. Hammer sets the tone and Expression links it to pressure.",true}}};
 constexpr InstrumentControl brightness{"Brightness",&InstrumentSettings::brightness,0,1,"%.2f","Controls how much high-frequency sound is allowed through. Lower is darker and softer; higher is brighter and sharper. The barrel still chooses the tonal waveform."};
 constexpr InstrumentControl attack{"Attack",&InstrumentSettings::attack,.001f,2,"%.3f s","Time for the sound to rise from silence to full strength after the note starts. Short gives an immediate onset; long gives a gradual swell. Measured along the drawn timeline, not how slowly you move the pen."};
 constexpr InstrumentControl release{"Release",&InstrumentSettings::release,.01f,4,"%.2f s","Time for a held note to fade after the stroke's rightmost endpoint. Larger values leave a longer tail and can extend the sample."};
@@ -64,6 +65,8 @@ constexpr InstrumentControl body{"Resonance",&InstrumentSettings::metal,0,1,"%.2
 constexpr InstrumentControl pedal{"Pedal",&InstrumentSettings::vibrato,0,1,"%.2f","Lift the dampers for this stroke, adding sympathetic ringing and up to three seconds of tail."};
 constexpr InstrumentControl width{"Stereo width",&InstrumentSettings::spread,.002f,.04f,"%.3f","Spread the body reflections around the barrel pan. Mic placement and added room width can also affect stereo."};
 constexpr std::array grand={brightness,hammer,body,pedal,sustain,release,unison,width,impact,attack,response,toneMix,drive};
+constexpr InstrumentControl dynamics{"Expression",&InstrumentSettings::punch,0,1,"%.2f","At zero, pressure sets volume alone. Raise this to make harder strikes brighter. Hammer sets the base tone."};
+constexpr std::array c3={hammer,dynamics,body,pedal,brightness,sustain,release,unison,width,impact,attack,toneMix,drive};
 constexpr std::array acoustic={brightness,hammer,sustain,release,unison,impact,attack,response,toneMix,drive};
 constexpr std::array organ={brightness,stops,attack,release,breath,response,toneMix,drive};
 constexpr std::array picked={brightness,pick,sustain,release,impact,attack,response,toneMix,drive};
@@ -102,6 +105,7 @@ const InstrumentInfo& instrumentInfo(int preset) {return catalog[size_t(std::cla
 std::span<const InstrumentControl> instrumentControls(int preset) {
     switch(InstrumentKind(preset)) {
     case InstrumentKind::DryGrand:case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::UnisonGrand:case InstrumentKind::Grand:return grand;
+    case InstrumentKind::C3:return c3;
     case InstrumentKind::Piano:return acoustic;
     case InstrumentKind::Organ:return organ;
     case InstrumentKind::Picked:return picked;
@@ -119,6 +123,10 @@ std::span<const InstrumentControl> instrumentControls(int preset) {
 InstrumentSettings InstrumentSettings::defaults(int preset) {
     InstrumentSettings s;s.preset=std::clamp(preset,0,instrumentCount-1);
     switch(InstrumentKind(s.preset)) {
+    case InstrumentKind::C3:
+        s=defaults(int(InstrumentKind::Grand));s.preset=preset;
+        s.brightness=.66f;s.character=.62f;s.metal=.52f;s.noise=.05f;s.punch=.38f;
+        s.detune=.45f;s.decay=2.2f;s.spread=.028f;s.vibrato=.24f;break;
     case InstrumentKind::RoomGrand:case InstrumentKind::BridgeGrand:case InstrumentKind::CoupledGrand:case InstrumentKind::UnisonGrand:case InstrumentKind::Grand:
         s.attack=.003f;s.decay=3.9f;s.release=.43f;s.brightness=.54f;s.character=.53f;
         s.metal=.72f;s.noise=.065f;s.detune=.42f;s.click=.012f;s.spread=.029f;s.vibrato=0;break;
@@ -217,6 +225,15 @@ const std::vector<InstrumentPatch>& factoryInstruments() {
 
         add("Keys","Concert Grand",Grand);
         {auto& s=add("Keys","Studio Grand",Grand); s.brightness=.68f; s.character=.66f; s.metal=.63f; s.detune=.34f; s.decay=3.6f;}
+        {
+            auto& close=add("Keys","C3 Close",C3);
+            close.micSide=1;close.roomMix=.44f;close.roomSize=2.8f;close.roomDamping=.65f;
+            auto& hall=add("Keys","C3 Showroom",C3);
+            hall.micSide=1;hall.micDistance=3;hall.roomMix=.42f;hall.roomSize=8;
+            hall.roomDamping=.32f;hall.roomWidth=.85f;
+            auto& treble=add("Keys","C3 Treble End",C3);
+            treble.micSide=1;
+        }
         {auto& s=add("Keys","Treble End Grand",Grand); s.brightness=.68f; s.character=.66f; s.metal=.63f; s.detune=.34f; s.decay=3.6f;s.micSide=1;}
         {
             auto& s=add("Keys","C3 Study",Grand);

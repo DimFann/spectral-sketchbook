@@ -96,3 +96,40 @@ The [earlier map](../test_samples/c3-treble-end-difference.png) and [study map](
 See the [recording control benchmarks](stroke-synthesis-performance.md#instrument-recording-controls) for measured room cost and backend coverage.
 
 Verify soft, medium and strong strikes across the instrument's range, repeated attacks and overlapping releases. Repeat on an unfamiliar phrase, test a second listening device and keep the original available. Confirm the saved project reopens with identical stereo output, test retained edits and check synthesis cost before changing a shared engine. A setting that improves a single recording belongs in a dedicated preset until the wider evidence supports applying it elsewhere.
+
+## C3 comparisons across rooms
+
+In Keys, start with **C3 Close** for the first recording or **C3 Showroom** for the more distant performance. **C3 Treble End** uses the same strings and close microphone without the additional room reflections. C3 Study and Treble End Grand still select the earlier model.
+
+For a repeatable bounce, set Expression to zero. Set the attack colour with Hammer, then draw with different pressures. Doubling the stroke strength doubles the output amplitude before layer mixing. At the factory Expression of 0.38 a firmer stroke also brightens the sound. The curve pivots around 45% pressure so changing Expression does not move the baseline tone. For a mouse strike use Hammer to adjust hardness independently of the full-strength input.
+
+The new model evaluates a smooth response at each stretched partial frequency once per strike. It gives the board more leverage around 392, 472 and 565 Hz, with weaker coupling between the first two peaks. The second partial receives less leverage near 410 Hz so a lower note remains distinct from its octave. Higher string orders receive a broad lift around 2.7 kHz to compensate for softer attacks. These are fitted approximations. No reference waveform, room impulse response, event timing or list of notes is part of the instrument.
+
+### Separate microphone and room assumptions
+
+Both recordings were described as looking down the keyboard from the treble end. Close uses 0.76 m, a 2.8 m reflection span, 0.44 mix and 0.65 damping. Showroom uses 3 m, an 8 m span, 0.42 mix, 0.32 damping and 0.85 width. The lower damping and wider reflections approximate the more reflective floor and panelling in a larger furnished space. The span is a listening estimate. The available room model has no separate ceiling, wall material or sympathetic response from nearby instruments. The estimated 15 ft ceiling, possible brick backing and microphone type cannot be resolved from this clip.
+
+### Two ten-second tests
+
+Use the first ten seconds of each WAV. Run the attack matcher with C3 Study as the sole preset, default sensitivity 4 and a duration of 10. Hold its estimated pitches, attack lengths and fitted pressures fixed for every subsequent preset. Compare compressed spectra after the same isolation and taper. Select the baseline gain similarity of at least 0.72 before testing other presets. This retains 41 of 55 close groups and 20 of 46 showroom groups. Overlapping tones and suppressed fundamentals can yield extreme dB ratios, so use median absolute deviations for harmonic balance. This selection favours the original model and does not establish note identity.
+
+| Reference | Preset | Mean attack similarity | Median absolute harmonic error, dB | Phrase error | Texture error, dB | Stereo balance error, dB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Close | C3 Study | 0.848 | 6.63 | 0.526 | 2.62 | 1.31 |
+| Close | C3 Close | 0.852 | 5.31 | 0.524 | 2.60 | 1.36 |
+| Close | Treble End Grand | 0.841 | 6.63 | 0.556 | 2.67 | 1.38 |
+| Close | C3 Treble End | 0.852 | 5.40 | 0.538 | 2.62 | 1.21 |
+| Showroom | C3 Study | 0.800 | 3.05 | 0.544 | 4.35 | 0.70 |
+| Showroom | C3 Close | 0.799 | 2.30 | 0.536 | 4.31 | 0.71 |
+| Showroom | C3 Showroom | 0.801 | 3.76 | 0.542 | 4.24 | 0.62 |
+
+Higher similarity and lower error are better. These are tuning examples, with no separate blind validation set. The first recording uses the existing 50-stroke transcription. For the showroom, fit concurrent C3 Study key spectra to 100 ms stereo magnitude frames every 10 ms by nonnegative least squares. Group local peaks with estimated holds into a fixed 215-stroke approximation. Some strokes can describe the overtones of another key or reflections. Treat the score as a reconstruction aid. The 46 attack groups come from a separate single-dominant-key analysis.
+
+At 6.045 and 7.165 seconds in the close recording, G4 excess energy in harmonics two through six fell from 12.4 and 11.6 dB to 8.9 and 9.1 dB. The full 6 to 8 second phrase error fell from 0.5005 to 0.4924. The 4 to 6 second section worsened from 0.485 to 0.490. The close reconstruction is still 1.78 dB low at 2 to 4 kHz. The showroom reconstruction is 3.50 dB low at 125 to 250 Hz and 1.74 dB high at 1 to 2 kHz. Test additional isolated notes before applying further global corrections.
+
+Local listening pages, editable projects, four-column scores, difference images, attack tables and phrase measurements are under test_samples/c3-rooms. For a controlled repeat use the same score for each preset.
+
+```powershell
+python spectrogram/fit_patch.py test_samples/yamaca-c3-reference-10s.wav test_samples/c3-rooms/close.txt "C3 Close" --duration 10
+python spectrogram/fit_patch.py test_samples/yamaha-c3-conservatory.wav test_samples/c3-rooms/showroom.txt "C3 Showroom" --duration 10
+```

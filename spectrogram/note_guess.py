@@ -152,44 +152,252 @@ def extract(x, sensitivity=1.):
     return detect(x, *timeline(x,sensitivity))
 
 
+def octave_evidence(freq, amp):
+    # Look for two newly excited fundamentals, retaining the lower one's
+    # odd harmonics as evidence against an ordinary harmonic series.
+    midi = np.rint(69+12*np.log2(freq/440)).astype(int)
+    level = {}
+    for k, a in zip(midi, amp/amp.max()):
+        if 21<=k<=108:
+            level[k] = max(a, level.get(k,0))
+    pairs = []
+    for k, low in level.items():
+        high = level.get(k+12,0)
+        if low < .065 or high < .15 or max(low,high)<.75:
+            continue
+        odd = max(level.get(k+19,0), level.get(k+28,0))
+        pairs.append((low+high-.5*odd, int(k), high/low, odd))
+    return max(pairs) if pairs else None
+
+
+def octave_runs(attacks):
+    # Require repeated evidence across different pitches. A single loud
+    # second harmonic does not establish two independently played keys.
+    anchors = {}
+    for i, (_,freq,amp,_,_,pair) in enumerate(attacks):
+        if pair and pair[2]>.62 and pair[3]<.36:
+            anchors[i] = pair[1]
+    for i, (frame,freq,amp,_,_,_) in enumerate(attacks):
+        indices = [j for j in range(i-4,i+5) if j in anchors and
+                   abs(attacks[j][0]-frame)*HOP/RATE <= 2.5]
+        local = [anchors[j] for j in indices]
+        # A stable harmonic ratio across a melody suggests one timbre.
+        ratios = [attacks[j][5][2] for j in indices]
+        if not ratios or max(ratios)<1.45*min(ratios):
+            continue
+        if len(local)<3 or len(set(local))<2:
+            continue
+        center = np.median(local)
+        if sum(abs(k-center)<=7 for k in local)<3:
+            continue
+        keys = np.rint(69+12*np.log2(freq/440)).astype(int)
+        strongest = int(keys[np.argmax(amp)])
+        low = strongest+12*round((center-strongest)/12)
+        if not (21<=low<=96 and low<=strongest<=low+12):
+            continue
+        lower = amp[keys==low].max(initial=0)
+        upper = amp[keys==low+12].max(initial=0)
+        if min(lower,upper)<.035*amp.max():
+            continue
+        # Below A3 a weak fundamental often accompanies loud partials.
+        if low<57 or (len(local)<4 and upper<lower):
+            continue
+        # In an ascending line the dominant peak can become the new top
+        # while its own second partial is still visible.
+        if low==strongest and amp[keys==low-12].max(initial=0)>.04*amp.max() and upper<.4*lower:
+            low -= 12
+        yield i,low
+
+
+def stereo_octave(x, frame, pair):
+    """A clear difference in stereo placement can separate an isolated pair."""
+    if x.shape[1]!=2 or not pair:
+        return False
+    pitch = PITCH[pair[1]-21]
+    block = x[frame*HOP:frame*HOP+3840]
+    if len(block)<2400:
+        return False
+    t = np.arange(len(block))/RATE
+    bands = abs(np.exp(-2j*np.pi*pitch*np.outer([1,2],t)) @
+                (np.hanning(len(block))[:,None]*block))
+    pan = (bands[:,0]-bands[:,1])/(bands.sum(axis=1)+1e-10)
+    return min(pan)<-.25 and max(pan)>.25 and abs(pan[0]-pan[1])>.95
+
+
+def focus(choices, key):
+    # Rank support for a separate voice conditionally on the chord.
+    chosen = next((c for c in choices if c['midi']==key), None)
+    rest = [c.copy() for c in choices if c['midi']!=key][:4]
+    if chosen is None:
+        chosen = dict(note=name(key),midi=key,hz=round(float(PITCH[key-21]),2),weight=0.)
+    total = sum(c['weight'] for c in rest)
+    lead = max((c['weight'] for c in rest),default=0.)+.01
+    weight = round(max(chosen['weight'], lead/(total+lead)),5)
+    for c in rest:
+        c['weight'] = round((1-weight)*c['weight']/total,5) if total else 0.
+    return [dict(chosen,weight=weight),*rest]
+
+
+def key_attacks(x):
+    """Fit simultaneous piano spectra, then look for a new rise per key."""
+    win = 5760
+    if len(x)<win:
+        return
+    frames = np.lib.stride_tricks.sliding_window_view(
+        np.pad(x,((win//2,win//2),(0,0))),win,axis=0)[::2*HOP]
+    taper = np.hanning(win)
+    rows = []
+    for i in range(0,len(frames),64):
+        ft = np.fft.rfft(frames[i:i+64]*taper,9600)
+        rows.append(np.sqrt(np.mean(abs(ft[:,:,:800])**2,axis=1)))
+    y = np.concatenate(rows)
+    k = PITCH[:,None,None]
+    n = np.arange(1,16)[None,:,None]
+    mid = k*n*(1+.00006*(n*n-1))
+    partials = np.exp(-.5*((np.arange(800)*5-mid)/np.hypot(5.4,.008*mid))**2)
+    bass = np.clip((170-k)/115,0,1)
+    weights = n**(.45*bass-.92)*np.exp(-(n-1)/8)*np.where(n==1,1-.75*bass,1)
+    bank = (partials*weights).sum(1)
+    bank /= np.maximum(np.linalg.norm(bank,axis=1,keepdims=True),1e-10)
+    support = y@bank.T
+    gram = bank@bank.T
+    a = support.copy()
+    for _ in range(16):
+        a *= support/(a@gram+.01*y.max()+1e-6)
+    scale = a.max()
+    if not scale:
+        return
+    a /= scale
+    # Local competition suppresses neighboring keys and small carrier ripples.
+    for i,j in zip(*np.where((a[1:-1]>a[:-2]) & (a[1:-1]>=a[2:]) & (a[1:-1]>.066))):
+        i += 1
+        v = a[i,j]
+        lo = max(0,i-10)
+        if v < .22*a[lo:i+4].max():
+            continue
+        minimum = a[lo:i,j].min()
+        repeat = minimum>.32*v
+        if repeat and (v<.17 or minimum>.64*v or a[max(0,lo-8):lo+1,j].max()<.5*v):
+            continue
+        if v < a[i,max(0,j-1):j+2].max():
+            continue
+        start = i
+        while start>lo and a[start,j]>minimum+.22*(v-minimum):
+            start -= 1
+        yield int(start*2),int(j+21),float(v),repeat
+
+
+def recover(x, events, mag):
+    original = list(events)
+    extra = sorted(key_attacks(x), key=lambda e:-e[2])
+    for frame,key,power,repeat in extra:
+        if key<36 or frame>=len(mag)-7:
+            continue
+        close = [e for e in original if abs(e['frame']-frame)<=12]
+        if repeat and not any(18<frame-e['frame']<=160 and e['choices'][0]['midi']==key
+                              for e in original):
+            continue
+        if not close:
+            if power<.14 or repeat:
+                continue
+            freq,amp,res = fresh_peaks(x,frame*HOP,(frame+21)*HOP)
+            if not len(freq):
+                continue
+            choices,_ = rank(freq,amp,res)
+            close = [dict(frame=frame,choices=choices,amplitude=float(amp.max()),peaks=freq[:6].tolist())]
+        nearby = [e['choices'][0]['midi'] for e in events if abs(e['frame']-frame)<=18]
+        if any(key==k for k in nearby) or any(abs(key-k)==1 for k in [e['choices'][0]['midi'] for e in close]):
+            continue
+        if not repeat and any((key-k) in (12,19,24,28,31,36) for k in nearby) and power<.32:
+            continue
+        if any(k-key==12 for k in nearby) and power<.105:
+            continue
+        closest = min(close,key=lambda e:abs(e['frame']-frame))
+        # A template can fit a subharmonic of unrelated keys. Require a
+        # real peak near the inferred fundamental, including on retriggers.
+        center = round(PITCH[key-21]*3840/RATE)
+        width = max(1,round(.016*center))
+        band = mag[frame+1:frame+15].mean(0)
+        amplitude = band[center-width:center+width+1].max()
+        if amplitude < .06*band.max() or amplitude < max(band[center-width-1],band[center+width+1]):
+            continue
+        if not repeat and power<.19 and not any(abs(1200*np.log2(f/PITCH[key-21]))<50 for e in close for f in e['peaks']):
+            continue
+        choices = focus(closest['choices'],key)
+        events.append(dict(closest, frame=frame, start=round(frame*HOP/RATE,4),choices=choices,
+                           review=['Possible restrike' if repeat else 'Overlapping key'], amplitude=closest['amplitude']*power))
+    events.sort(key=lambda e:e['frame'])
+
+
 def detect(x, starts, mag):
-    events = []
+    attacks = []
+    floor = .008*mag.max() if len(mag) else 0
     for frame, following in zip(starts, starts[1:]+[len(mag)]):
         freq,amp,res = fresh_peaks(x,frame*HOP,following*HOP)
         if not len(freq):
             continue
         growth = ridge_growth(mag,frame,following,freq)
-        # A hard file boundary spreads existing ridges into new FFT bins.
         if len(x)-frame*HOP < .065*RATE and not np.any(growth>.35):
             continue
         amp = amp*(.24+.76*growth)
+        if amp.max()<floor and not (len(freq)==1 and growth[0]>.7 and amp.max()>.004*mag.max()):
+            continue
+        attacks.append((frame,freq,amp,res,growth,octave_evidence(freq,amp)))
+
+    events = []
+    runs = dict(octave_runs(attacks))
+    recent = {}
+    for index, (frame,freq,amp,res,growth,pair) in enumerate(attacks):
         initial = amp.max()
-        for slot in range(3):
+        chord = []
+        for slot in range(5):
             candidates, covered = rank(freq,amp,res)
             top = candidates[0]
             if slot:
-                # Require independent evidence for a simultaneous note.
                 hits = covered & (amp>.10*initial)
-                if not np.any(hits & (growth>.38)):
+                if not np.any(hits & (growth>.32)):
                     break
-                if amp.max()<.32*initial or not hits.any() or (hits.sum()<2 and amp.max()<.68*initial):
+                if amp.max()<.27*initial or not hits.any() or (hits.sum()<2 and amp.max()<.52*initial):
                     break
-                if any(abs(e['choices'][0]['midi']-top['midi'])<=1
-                       for e in events if e['frame']==frame):
+                if any(abs(k-top['midi'])<=1 for k,_,_,_ in chord):
                     break
             main = covered & (amp>.15*initial)
             review = []
-            if top['weight']<.5:
-                review.append('Split vote')
             if not np.any(main & (growth>.58)):
                 review.append('Overlapping sustain')
             if len(x)-frame*HOP < .065*RATE:
                 review.append('Clipped attack')
-            events.append(dict(review=review, frame=frame, start=round(frame*HOP/RATE,4), choices=candidates,
-                               amplitude=float(amp.max()), peaks=np.round(freq[np.argsort(-amp)[:6]],1).tolist()))
+            peaks = np.round(freq[np.argsort(-amp)[:6]],1).tolist()
+            low = runs.get(index)
+            if slot==0 and low is None and pair and top['midi'] in (pair[1],pair[1]+12) and stereo_octave(x,frame,pair):
+                low = pair[1]
+            if slot==0 and low is not None and abs(low-top['midi'])<=12:
+                for key in (low, low+12):
+                    chord.append((key,focus(candidates,key),review+['Possible octave'],peaks))
+                if top['midi']<low-5 and np.count_nonzero(covered)>=5:
+                    chord.append((top['midi'],candidates,review,peaks))
+            else:
+                chord.append((top['midi'],candidates,review,peaks))
             if not covered.any() or covered.all():
                 break
             freq,amp,growth = freq[~covered],amp[~covered],growth[~covered]
+        for key,candidates,review,peaks in chord:
+            prev = recent.get(key)
+            if prev is not None and (frame-prev)*HOP/RATE < .095:
+                # Two flux peaks can describe one hammer. Keep a rapid
+                # repetition if the fundamental decayed between strikes.
+                center = round(PITCH[key-21]*3840/RATE)
+                trace = mag[prev:frame+5,center-1:center+2].max(axis=1)
+                dip = len(trace)>10 and trace[4:-4].min()<.6*min(trace[:4].max(),trace[-4:].max())
+                if not dip:
+                    continue
+            recent[key] = frame
+            if candidates[0]['weight']<.5:
+                review.append('Split vote')
+            events.append(dict(review=review,frame=frame,start=round(frame*HOP/RATE,4),
+                               choices=candidates,amplitude=float(initial),peaks=peaks))
+    if events:
+        recover(x,events,mag)
     # Estimate audible tails using only the partials of the leading hypothesis.
     # Keep overlapping pitches and stop a repeated key at the next strike.
     maximum = max((e['amplitude'] for e in events),default=1)
