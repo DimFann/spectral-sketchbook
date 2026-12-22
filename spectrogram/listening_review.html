@@ -61,16 +61,27 @@ table{width:100%;text-align:right;font-size:14px}td,th{padding:4px}td:first-chil
 <div id="list"></div>
 <textarea id="general" rows="2" aria-label="Passage notes" placeholder="Notes for this passage, missing sounds or timing..."></textarea>
 </section>
-<div class="flex"><span id="status" role="status"></span><span class="spacer"></span><small>Full clips matched to &minus;20 LUFS. Loops keep the same gains.</small></div>
+<div class="flex"><span id="status" role="status"></span><span class="spacer"></span><small>Full clips matched to <span id="level">-20</span> LUFS. Loops keep the same gains.</small></div>
 <details id="preview"><summary>Feedback for all tests</summary><textarea id="report" readonly aria-label="All feedback"></textarea></details>
-<details><summary>Stereo measurements for this take</summary><table><thead><tr><th>Hz</th><th>Ref R/L</th><th>Take R/L</th><th>Ref side/mid</th><th>Take side/mid</th></tr></thead><tbody></tbody></table><small>Full ten seconds in stereo, dB.</small></details>
+<details><summary>Stereo measurements for this take</summary><table><thead><tr><th>Hz</th><th>Ref R/L</th><th>Take R/L</th><th>Ref side/mid</th><th>Take side/mid</th></tr></thead><tbody></tbody></table><small>Full clip in stereo, dB.</small></details>
 <script>
 'use strict';
-const {audio,tests}=/*DATA*/;
+const {audio,tests,duration=1000,title='Yamaha C3 | Focus comparison',level=-20}=/*DATA*/;
+if(tests.length===1){
+ document.title=document.querySelector('h1').textContent='Keyed instrument review';
+ document.getElementById('from').max=(duration-10)/100;document.getElementById('to').max=duration/100;
+}
 const $=id=>document.getElementById(id);
-const ranges=[[0,1000],[0,200],[200,400],[400,600],[600,800],[800,1000],[180,420],[375,525],[625,825]];
+const ranges=[[0,duration]];
+if(duration>=210)for(let i=0;i<duration;i+=200){
+ const end=Math.min(duration,i+200);
+ if(duration-end<10){ranges.push([i,duration]);break}
+ ranges.push([i,end]);
+}
+if(duration===1000)ranges.push([180,420],[375,525],[625,825]);
+document.getElementById('level').textContent=level;
 const storageKey='c3-focus-review-v1-'+tests.map(t=>t.takes.map(v=>v.key.slice(0,8)).join('')).join('-');
-let book={},test=0,choice=2,mono=0,span=[0,200],ctx,origin,voices=[],token=0;
+let book={},test=0,choice=2,mono=0,span=ranges[1]||ranges[0],ctx,origin,voices=[],token=0;
 const current=()=>tests[test], key=()=>span.join('-'), format=r=>r.map(n=>n/100).join(' - ')+' s';
 const state=()=>book[test]??={};
 const page=()=>state()[key()]??={order:[],notes:{},text:'',unsure:false};
@@ -80,7 +91,7 @@ function button(text,click){
  const b=document.createElement('button');b.textContent=text;b.onclick=click;return b;
 }
 function report(){
- const lines=['Yamaha C3 | Focus comparison'];
+ const lines=[title];
  tests.forEach((t,j)=>{
   const pages=Object.entries(book[j]||{}).filter(([,v])=>used(v)).sort(([a],[b])=>parseFloat(a)-parseFloat(b)||a.localeCompare(b));
   if(!pages.length)return;
@@ -109,7 +120,7 @@ $('copy').onclick=async()=>{
 };
 $('save').onclick=()=>{
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([report()],{type:'text/plain;charset=utf-8'}));
- a.download='C3-feedback.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+ a.download='listening-feedback.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 };
 
 function move(i,slot){
@@ -218,7 +229,7 @@ document.onkeydown=e=>{
 };
 function showRange([a,b]){
  $('from').value=(a/100).toFixed(2);$('to').value=(b/100).toFixed(2);
- $('window').style.left=a/10+'%';$('window').style.width=(b-a)/10+'%';
+ $('window').style.left=a*100/duration+'%';$('window').style.width=(b-a)*100/duration+'%';
 }
 function changeRange(next){
  span=next;showRange(span);
@@ -228,7 +239,7 @@ function changeRange(next){
  ids.add(key());
  for(const id of ids){
   const v=state()[id];
-  const label=(id==='0-1000'?'Full 10 s':format(id.split('-')))+(v&&used(v)?'  \u2713':'');
+  const label=(id==='0-'+duration?'Full '+duration/100+' s':format(id.split('-')))+(v&&used(v)?'  \u2713':'');
   menu.add(new Option(label,id));
  }
  menu.value=key();rows();if(voices.length)start();
@@ -236,16 +247,16 @@ function changeRange(next){
 $('passage').onchange=e=>changeRange(e.target.value.split('-').map(Number));
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 $('from').onchange=e=>changeRange([clamp(Math.round(+e.target.value*100),0,span[1]-10),span[1]]);
-$('to').onchange=e=>changeRange([span[0],clamp(Math.round(+e.target.value*100),span[0]+10,1000)]);
+$('to').onchange=e=>changeRange([span[0],clamp(Math.round(+e.target.value*100),span[0]+10,duration)]);
 $('timeline').onpointerdown=e=>{
  if(e.button!==0)return;
  const bar=$('timeline'),rect=bar.getBoundingClientRect(),mode=e.target.id;
- const position=p=>clamp(Math.round((p.clientX-rect.left)*1000/rect.width),0,1000);
+ const position=p=>clamp(Math.round((p.clientX-rect.left)*duration/rect.width),0,duration);
  const x=position(e),[a,b]=span;
  let draft=span;
  bar.setPointerCapture(e.pointerId);
  bar.onpointermove=p=>{
-  const y=position(p),left=clamp(a+y-x,0,1000-b+a);
+  const y=position(p),left=clamp(a+y-x,0,duration-b+a);
   if(mode==='window')draft=[left,left+b-a];
   else if(mode==='left'||(mode!=='right'&&x<a))draft=[Math.min(y,b-10),b];
   else draft=[a,Math.max(y,a+10)];
@@ -265,7 +276,7 @@ function openTest(i){
 tests.forEach((t,i)=>$('tests').append(button(t.title,()=>openTest(i))));
 setInterval(()=>{
  const [a,b]=span,t=voices.length?Math.max(0,ctx.currentTime-origin)%((b-a)/100):0;
- $('head').style.left=(a/10+t*10)+'%';$('time').value=(a/100+t).toFixed(2)+' s';
+ $('head').style.left=((a+t*100)*100/duration)+'%';$('time').value=(a/100+t).toFixed(2)+' s';
 },40);
 openTest(0);save();
 </script></html>

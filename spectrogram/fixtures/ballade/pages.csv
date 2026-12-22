@@ -1,0 +1,11 @@
+pdf_page,printed_page,cut_s,anchor_s,cue,follow_up
+4,2,0,1.27,C2 C3,Eb2 Eb3 at 4.33 / Lento
+5,3,104.47,104.51,C2 C3,A4 enters at 104.66 / ritenuto
+6,4,167.39,167.43,G1 G2 G3 C4,Bb3 then D3 at 167.66 and 167.81
+7,5,236.30,236.34,F3 Eb5,F5 then Eb5 at 236.68 and 236.86
+8,6,303.12,303.16,A4 A5,G sharp octave at 304.12 then rolled E bass at 305.85
+9,7,353.78,353.82,Bb3 F4 Ab4 D5,Ab5 then E5 at 353.93 and 354.00
+10,8,390.67,390.71,B#1 B#2 A3,F sharp 4 at 390.88 and D sharp 4 at 391.02
+11,9,435.57,435.61,Eb2 Bb4,Bb2 then Eb3 at 435.82 and 435.93
+12,10,506.51,506.55,G1 G2 G4 D5,Presto con fuoco / high D6 Bb6 attack at 507.13
+13,11,545.27,545.31,Bb2 Bb3,D6 then G6 Bb6 D7 at 545.52 and 545.76

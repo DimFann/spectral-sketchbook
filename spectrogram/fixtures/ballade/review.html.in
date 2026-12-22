@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ballade No. 1 | Listening tests</title>
+<style>
+*{box-sizing:border-box}body{max-width:1130px;margin:32px auto;padding:0 18px 45px;background:#111820;color:#f5f4e9;font:15px/1.45 system-ui;font-variant-numeric:tabular-nums}
+small,.dim,p{color:#afbecb}small{letter-spacing:.11em}h1{font:normal clamp(26px,5vw,42px) Georgia;margin:6px 0}h2{font:normal 23px Georgia;margin:10px 0}nav,header,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}nav{margin-top:16px}button,select{background:#22303e;color:inherit;border:1px solid #425568;border-radius:8px;padding:10px;font:inherit;cursor:pointer;max-width:100%}button[aria-pressed=true]{background:#214743;color:#9df2de;border-color:#70c9b9}button:hover,a{color:#9df2de}audio{width:100%;height:40px;margin:12px 0}section{border:1px solid #344556;padding:16px;border-radius:12px;background:#17222e;margin:16px 0}#info{margin-left:auto}#now{min-height:32px;color:#9df2de;font-size:18px}canvas{display:block;width:100%;height:220px;cursor:crosshair;background:#101923;border-radius:6px}#sheet{overflow:auto;max-height:480px;background:white}img{width:100%;display:block;min-width:760px}#events{display:flex;flex-wrap:wrap;gap:6px;max-height:165px;overflow:auto}#events button{font-size:14px;padding:5px 9px}#events span{color:#acbcd1;font-size:12px;margin-right:6px}.warn{color:#ffd088}#summary{margin:8px 0}a{margin-right:10px}#events button.active{background:#35635a;color:white}footer{color:#b1c4d6;font-size:14px}#clock{min-width:90px}p{margin:8px 0}
+</style>
+<header><div><small>F. CHOPIN &nbsp; / &nbsp; OP. 23 &nbsp; / &nbsp; FRANK L&Eacute;VY</small><h1>Ballade No. 1 in G minor</h1></div>
+<nav><button id="tests">10 s tests</button><button id="pages">Full pages</button></nav></header>
+<section>
+<div class="row"><button id="prev" aria-label="Previous">&#8592;</button><select id="pick" aria-label="Passage"></select><button id="next" aria-label="Next">&#8594;</button><label><input id="loop" type="checkbox" checked> Loop</label><span class="dim" id="info"></span></div>
+<audio controls loop preload="metadata"></audio>
+<div class="row"><span id="clock"></span><strong id="now"></strong></div>
+<div id="quiz"><canvas></canvas>
+<p>Click the plot or a chord to seek. Marks show attacks only. <span class="warn">Amber</span> marks an estimated time that needs review.</p>
+<div id="events"></div></div>
+<div id="summary"></div><div id="files"></div></section>
+<div class="row"><h2 id="score"></h2><a id="open" target="_blank">Full page</a></div>
+<div id="sheet"><img alt="Printed piano score"></div>
+<footer><p>System and bar numbers count from the top and left of the printed page. The scan's printed numbers start at 2 on PDF page 4. A tied note counts once. The clips can contain resonance from earlier attacks.</p>
+<a href="annotations.json">All annotations</a><a href="pages.csv">Split points</a><a href="baseline.json">Guesser results</a><a href="README.md">Method</a></footer>
+<script>
+const {clips,pages,results}=/*DATA*/;
+const $=s=>document.querySelector(s),audio=$('audio'),pick=$('#pick'),canvas=$('canvas'),ctx=canvas.getContext('2d');
+let mode=0,entry,groups=[],active=-1,positions=[0,0],start=0;
+const time=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
+function choose(m){
+ positions[mode]=Math.max(0,pick.selectedIndex);mode=m;
+ $('#tests').setAttribute('aria-pressed',!mode);$('#pages').setAttribute('aria-pressed',!!mode);
+ pick.replaceChildren();
+ (mode?pages:clips).forEach((v,i)=>pick.add(new Option(mode?'PDF '+v.pdf_page+' / Printed '+v.printed_page+' / '+v.cue:(i+1)+'  '+v.title)));
+ pick.selectedIndex=positions[mode];load();
+}
+function load(){
+ audio.pause();active=-1;groups=[];$('#events').replaceChildren();
+ const i=pick.selectedIndex;
+ entry=(mode?pages:clips)[i];start=mode?+entry.cut_s:entry.start_s;
+ const pdf=mode?+entry.pdf_page:entry.notes[0].pdf,base='pages/pdf-'+String(pdf).padStart(2,'0'),path=mode?base:'clips/'+entry.id;
+ audio.src=path+'.wav';$('#quiz').hidden=!!mode;
+ $('#info').textContent='Source '+time(start);
+ $('#score').textContent='PDF '+pdf+'  /  Printed '+(pdf-2);
+ $('#open').href=base+'.png';
+ const img=$('img');
+ const focus=mode?0:[0,0,.21,.035,.035,.19,.455,.76][i];
+ const scroll=()=>$('#sheet').scrollTop=img.height*focus;
+ img.onload=scroll;img.src=base+'.png';if(img.complete)scroll();
+ $('#files').innerHTML='<a href="'+path+'.wav">WAV</a>'+(mode?'':'<a href="'+path+'.csv">Note CSV</a>');
+ if(mode){$('#summary').textContent=entry.follow_up;return}
+ const r=results[i];
+ $('#summary').textContent=r.notes+' printed attacks, '+(r.notes-r.supported)+' for review. Guesser matched '+r.top1+' as first choice and '+r.top5+' within five choices.';
+ const g=new Map();
+ for(const n of entry.notes){if(!g.has(n.group))g.set(n.group,[]);g.get(n.group).push(n)}
+ for(const notes of g.values()){
+  const b=document.createElement('button'),t=notes[0].onset_ms/1000;
+  b.innerHTML='<span>'+t.toFixed(2)+'</span>'+notes.map(n=>n.pitch).join(' ');
+  if(notes.some(n=>n.alignment==='review'))b.className='warn';
+  b.onclick=()=>{audio.currentTime=Math.max(0,t-.045);audio.play()};
+  $('#events').append(b);groups.push({notes,t,b});
+ }
+}
+function draw(t){
+ const w=canvas.clientWidth,h=220,ratio=window.devicePixelRatio||1;
+ if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio)}
+ ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,w,h);
+ const x=t=>36+(w-44)*t/10,y=n=>h-10-(n-21)*(h-20)/87;
+ ctx.font='11px system-ui';
+ for(let n=24;n<109;n+=12){ctx.fillStyle='#94a9bc';ctx.fillText('C'+(n/12-1),6,y(n)+3);ctx.fillStyle='#2c4050';ctx.fillRect(34,y(n),w-38,1)}
+ for(let k=0;k<=10;k++)ctx.fillRect(x(k),0,1,h);
+ let id=-1;
+ groups.forEach((g,i)=>{if(g.t<=t)id=i;for(const n of g.notes){ctx.fillStyle=n.alignment==='review'?'#ffd088':'#85e5d1';ctx.fillRect(x(n.onset_ms/1000)-2,y(n.midi)-2,4,4)}});
+ ctx.fillStyle='#fff';ctx.fillRect(x(t),0,1,h);
+ if(id>=0 && t-groups[id].t>.5)id=-1;
+ if(active!==id){groups[active]?.b.classList.remove('active');groups[id]?.b.classList.add('active');active=id}
+ const g=groups[id];
+ $('#now').textContent=g?g.notes.map(n=>n.pitch).join('  ')+'   /   System '+g.notes[0].system+'   bar '+g.notes[0].bar:'';
+}
+function tick(){
+ $('#clock').textContent=time(audio.currentTime);
+ if(mode)$('#now').textContent='Source '+time(start+audio.currentTime);else draw(audio.currentTime);
+ requestAnimationFrame(tick)
+}
+canvas.onclick=e=>audio.currentTime=Math.min(10,Math.max(0,10*(e.offsetX-36)/(canvas.clientWidth-44)));
+$('#tests').onclick=()=>choose(0);$('#pages').onclick=()=>choose(1);pick.onchange=load;
+$('#loop').onchange=e=>audio.loop=e.target.checked;
+for(const [id,d] of [['#prev',-1],['#next',1]])$(id).onclick=()=>{pick.selectedIndex=(pick.selectedIndex+d+pick.length)%pick.length;load()};
+choose(0);tick()
+</script></html>

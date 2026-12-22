@@ -1,5 +1,7 @@
 # Standalone spectrogram
 
+For a new keyed instrument, start with the [automated fitting and evaluation workflow](../docs/keyed-instrument-workflow.md). It covers preset export, the score check, signed differences and the offline listening notebook.
+
 Run [Spectrogram.exe](../build/Release/Spectrogram.exe) or `python spectrogram/scope.py` with no arguments. Choose one or two clips in the same dialog, then a PNG destination. The tool writes a 4096-pixel-wide image and a JSON file of the same name. Use a new output stem to avoid overwriting previous results. The Windows app opens the image in your default viewer. Zoom to inspect individual ridges. The viewer runs separately from Sketchbook.
 
 48 kHz 16-bit mono and stereo PCM WAV work directly. Install FFmpeg on PATH for other inputs. Choose a region up to 120 seconds long. The default shows the first ten seconds. Two files share the shorter available interval, frequency axis and color scale. There is no automatic synchronization or normalization.

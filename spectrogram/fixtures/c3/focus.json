@@ -1,0 +1,454 @@
+[
+  {
+    "title": "Showroom",
+    "preset": "C3 Showroom",
+    "source": "yamaha-c3-conservatory.wav",
+    "names": [
+      "Recording",
+      "Previous 6",
+      "Stage",
+      "Body",
+      "Room",
+      "Front",
+      "Longer hold"
+    ],
+    "descriptions": [
+      "Original recording.",
+      "Previous comparison, unchanged.",
+      "A stronger front image with quieter soundboard resonance, more damped reflections and a longer string sustain than previous 6.",
+      "Reduced body resonance and narrower microphone and piano reflections. Same added room as previous 6.",
+      "Only reduces and damps the added room reflections. The piano and its sustain are unchanged.",
+      "Body and Room together. Keeps the exact key lengths and sustain settings of previous 6.",
+      "Front with longer natural string decay and a little more pedal. Key lengths stay fixed."
+    ],
+    "groups": [
+      [
+        {
+          "score": "showroom-ff0ac7c1b3.txt",
+          "controls": {
+            "Room mix": 0.72,
+            "Room size": 11.4,
+            "Room width": 1,
+            "Damping": 0.28,
+            "Stereo width": 0.036,
+            "Sustain": 1.35,
+            "Pedal": 0.1,
+            "Release": 0.32,
+            "Hammer": 0.86,
+            "Brightness": 0.85,
+            "Impact": 0.11
+          }
+        }
+      ],
+      [
+        {
+          "score": "showroom-ff0ac7c1b3.txt",
+          "controls": {
+            "Room mix": 0.53,
+            "Room size": 11.4,
+            "Room width": 1,
+            "Damping": 0.64,
+            "Stereo width": 0.023,
+            "Sustain": 1.62,
+            "Pedal": 0.125,
+            "Release": 0.32,
+            "Hammer": 0.86,
+            "Brightness": 0.85,
+            "Impact": 0.11,
+            "Resonance": 0.32
+          }
+        }
+      ],
+      [
+        {
+          "score": "showroom-ff0ac7c1b3.txt",
+          "controls": {
+            "Room mix": 0.72,
+            "Room size": 11.4,
+            "Room width": 1,
+            "Damping": 0.28,
+            "Stereo width": 0.012,
+            "Sustain": 1.35,
+            "Pedal": 0.1,
+            "Release": 0.32,
+            "Hammer": 0.86,
+            "Brightness": 0.85,
+            "Impact": 0.11,
+            "Mic width": 0.55,
+            "Resonance": 0.34
+          }
+        }
+      ],
+      [
+        {
+          "score": "showroom-ff0ac7c1b3.txt",
+          "controls": {
+            "Room mix": 0.32,
+            "Room size": 11.4,
+            "Room width": 0.75,
+            "Damping": 0.5,
+            "Stereo width": 0.036,
+            "Sustain": 1.35,
+            "Pedal": 0.1,
+            "Release": 0.32,
+            "Hammer": 0.86,
+            "Brightness": 0.85,
+            "Impact": 0.11
+          }
+        }
+      ],
+      [
+        {
+          "score": "showroom-ff0ac7c1b3.txt",
+          "controls": {
+            "Room mix": 0.32,
+            "Room size": 11.4,
+            "Room width": 0.75,
+            "Damping": 0.5,
+            "Stereo width": 0.012,
+            "Sustain": 1.35,
+            "Pedal": 0.1,
+            "Release": 0.32,
+            "Hammer": 0.86,
+            "Brightness": 0.85,
+            "Impact": 0.11,
+            "Mic width": 0.55,
+            "Resonance": 0.34
+          }
+        }
+      ],
+      [
+        {
+          "score": "showroom-ff0ac7c1b3.txt",
+          "controls": {
+            "Room mix": 0.32,
+            "Room size": 11.4,
+            "Room width": 0.75,
+            "Damping": 0.5,
+            "Stereo width": 0.012,
+            "Sustain": 1.75,
+            "Pedal": 0.155,
+            "Release": 0.32,
+            "Hammer": 0.86,
+            "Brightness": 0.85,
+            "Impact": 0.11,
+            "Mic width": 0.55,
+            "Resonance": 0.34
+          }
+        }
+      ]
+    ]
+  },
+  {
+    "title": "Treble End",
+    "preset": "C3 Treble End",
+    "source": "yamaca-c3-reference-10s.wav",
+    "names": [
+      "Recording",
+      "Previous 5",
+      "Light",
+      "Touch",
+      "Bounce",
+      "Bass",
+      "Both"
+    ],
+    "descriptions": [
+      "Original recording.",
+      "Previous comparison, unchanged.",
+      "Rebalanced attacks, two quiet A6 repeats and a low ending voiced from individual spectral peaks.",
+      "Adjusted pressure, pitch of the soft A6 and its hold, plus longer lead notes. No additional keys.",
+      "Touch plus two light A6 repeats. Try the 1.8 to 4.2 second loop.",
+      "Touch plus a low D1 under the phrase, then A3 and D3 near the end.",
+      "Touch with the A6 repeats and the D1 bass interpretation together. Compare with Light."
+    ],
+    "groups": [
+      [
+        {
+          "score": "treble-96e9c6c13a.txt",
+          "controls": {
+            "Room mix": 0.36,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        }
+      ],
+      [
+        {
+          "score": "treble-f057365c8d.txt",
+          "controls": {
+            "Room mix": 0.36,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        }
+      ],
+      [
+        {
+          "score": "treble-1598b293b3.txt",
+          "controls": {
+            "Room mix": 0.36,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        }
+      ],
+      [
+        {
+          "score": "treble-cb61ca5f44.txt",
+          "controls": {
+            "Room mix": 0.36,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        }
+      ],
+      [
+        {
+          "score": "treble-569c4dcafe.txt",
+          "controls": {
+            "Room mix": 0.36,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        }
+      ],
+      [
+        {
+          "score": "treble-681a04a98e.txt",
+          "controls": {
+            "Room mix": 0.36,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        }
+      ]
+    ]
+  },
+  {
+    "title": "Close",
+    "preset": "C3 Close",
+    "source": "yamaca-c3-reference-10s.wav",
+    "names": [
+      "Recording",
+      "Previous 6",
+      "Light",
+      "Touch",
+      "Bounce",
+      "Bass",
+      "Both"
+    ],
+    "descriptions": [
+      "Original recording.",
+      "Previous comparison, unchanged.",
+      "Rebalanced attacks, two quiet A6 repeats and a low ending voiced from individual spectral peaks.",
+      "Adjusted pressure, pitch of the soft A6 and its hold, plus longer lead notes. No additional keys.",
+      "Touch plus two light A6 repeats. Try the 1.8 to 4.2 second loop.",
+      "Touch plus a low D1 under the phrase, then A3 and D3 near the end.",
+      "Touch with the A6 repeats and the D1 bass interpretation together. Compare with Light."
+    ],
+    "groups": [
+      [
+        {
+          "score": "close-f98c4ac7ca.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        },
+        {
+          "score": "close-e55c14a627.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035,
+            "Hammer": 0.13,
+            "Expression": 0.25,
+            "Brightness": 0.42
+          }
+        }
+      ],
+      [
+        {
+          "score": "close-7217ef5908.txt",
+          "controls": {
+            "Room mix": 0.48,
+            "Room width": 1,
+            "Stereo width": 0.039
+          }
+        },
+        {
+          "score": "close-502a828c36.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        },
+        {
+          "score": "close-e55c14a627.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035,
+            "Hammer": 0.13,
+            "Expression": 0.25,
+            "Brightness": 0.42
+          }
+        }
+      ],
+      [
+        {
+          "score": "close-cc92e3566f.txt",
+          "controls": {
+            "Room mix": 0.48,
+            "Room width": 1,
+            "Stereo width": 0.039
+          }
+        },
+        {
+          "score": "close-eccad72ac8.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        },
+        {
+          "score": "close-e55c14a627.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035,
+            "Hammer": 0.13,
+            "Expression": 0.25,
+            "Brightness": 0.42
+          }
+        }
+      ],
+      [
+        {
+          "score": "close-cc92e3566f.txt",
+          "controls": {
+            "Room mix": 0.48,
+            "Room width": 1,
+            "Stereo width": 0.039
+          }
+        },
+        {
+          "score": "close-c5d9c11692.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        },
+        {
+          "score": "close-e55c14a627.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035,
+            "Hammer": 0.13,
+            "Expression": 0.25,
+            "Brightness": 0.42
+          }
+        }
+      ],
+      [
+        {
+          "score": "close-a29b0c8ec8.txt",
+          "controls": {
+            "Room mix": 0.48,
+            "Room width": 1,
+            "Stereo width": 0.039
+          }
+        },
+        {
+          "score": "close-f01aa8aa8b.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        },
+        {
+          "score": "close-e55c14a627.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035,
+            "Hammer": 0.13,
+            "Expression": 0.25,
+            "Brightness": 0.42
+          }
+        }
+      ],
+      [
+        {
+          "score": "close-a29b0c8ec8.txt",
+          "controls": {
+            "Room mix": 0.48,
+            "Room width": 1,
+            "Stereo width": 0.039
+          }
+        },
+        {
+          "score": "close-bf9344c9a1.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035
+          }
+        },
+        {
+          "score": "close-e55c14a627.txt",
+          "controls": {
+            "Room mix": 0.51,
+            "Room size": 4.6,
+            "Room width": 1,
+            "Damping": 0.57,
+            "Stereo width": 0.035,
+            "Hammer": 0.13,
+            "Expression": 0.25,
+            "Brightness": 0.42
+          }
+        }
+      ]
+    ]
+  }
+]

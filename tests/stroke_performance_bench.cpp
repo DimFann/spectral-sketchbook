@@ -5,6 +5,7 @@
 #include "SynthesisCache.h"
 #include "StrokeWorker.h"
 #include "ProjectIO.h"
+#include "Preferences.h"
 #include "WaveOscillator.h"
 #include "DenseNotesProbe.h"
 #include <algorithm>
@@ -166,7 +167,7 @@ int pianoComparison(const std::filesystem::path& file) {
 // Audition the same voicing from the old and new models, including the
 // released sound. The WAV is a listening export, never a project dependency.
 int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,const char* preset=nullptr,double clipSeconds=0,
-                 std::string_view perspective={}) {
+                 std::string_view perspective={},const InstrumentPatch* custom=nullptr) {
     auto project=stem;project+=".ssk";
     auto wav=stem;wav+=".wav";
     if(std::filesystem::exists(project) || std::filesystem::exists(wav)) return 4;
@@ -176,9 +177,11 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
         std::ifstream in(score);
         if(!in) throw std::runtime_error("Cannot open stroke list.");
         auto notes=parseScore(std::string(std::istreambuf_iterator<char>(in),{}));
-        auto& all=factoryInstruments();
-        auto patch=std::find_if(all.begin(),all.end(),[&](auto& p){return p.name==preset;});
-        if(patch==all.end()) throw std::runtime_error("Unknown factory preset.");
+        auto patch=custom;
+        if(!patch) {
+            for(auto& factory:factoryInstruments()) if(factory.name==preset) {patch=&factory;break;}
+            if(!patch) throw std::runtime_error("Unknown factory preset.");
+        }
         song.layerName=patch->name;
         if(perspective.empty()) paintScore(song,notes,patch->settings,patch->wave,false);
         else {
@@ -246,17 +249,13 @@ int pianoTexture(const std::filesystem::path& stem,const char* score=nullptr,con
     std::cout<<"Verified "<<strokes<<" strokes, "<<std::filesystem::file_size(project)<<" bytes\n";
     return out.good()?0:4;
 }
-// Evaluate settings without rebuilding the editor's retained stroke caches.
-// The winning preset must still pass --score and its save/reopen check.
-int previewScore(int argc,char** argv) {
-    std::ifstream in(argv[2]);
-    if(!in) throw std::runtime_error("Cannot open stroke list.");
-    auto notes=parseScore(std::string(std::istreambuf_iterator<char>(in),{}));
+InstrumentPatch adjustedPatch(std::string_view name,int argc,char** argv,int first) {
     auto& all=factoryInstruments();
-    auto patch=std::find_if(all.begin(),all.end(),[&](auto& p){return p.name==argv[3];});
+    auto patch=std::find_if(all.begin(),all.end(),[&](auto& p){return p.name==name;});
     if(patch==all.end()) throw std::runtime_error("Unknown preset.");
-    auto settings=patch->settings;
-    for(int i=6;i<argc;i+=2) {
+    auto result=*patch;
+    auto& settings=result.settings;
+    for(int i=first;i<argc;i+=2) {
         bool found=false;
         float value=std::stof(argv[i+1]);
         for(auto controls:{instrumentControls(settings.preset),recordingControls()})
@@ -267,6 +266,16 @@ int previewScore(int argc,char** argv) {
             }
         if(!found) throw std::runtime_error("Unknown control.");
     }
+    return result;
+}
+// Evaluate settings without rebuilding the editor's retained stroke caches.
+// The winning preset must still pass --score and its save/reopen check.
+int previewScore(int argc,char** argv) {
+    std::ifstream in(argv[2]);
+    if(!in) throw std::runtime_error("Cannot open stroke list.");
+    auto notes=parseScore(std::string(std::istreambuf_iterator<char>(in),{}));
+    auto patch=adjustedPatch(argv[3],argc,argv,6);
+    auto settings=patch.settings;
     double seconds=std::stod(argv[5]);
     if(!(seconds>0 && seconds<=120)) throw std::runtime_error("Invalid duration.");
     int length=int(std::round(seconds*Spectrogram::sampleRate));
@@ -274,7 +283,7 @@ int previewScore(int argc,char** argv) {
     for(auto& n:notes) {
         InstrumentPoint path[]={{n.start,n.hz,n.strength},{n.end,n.hz,n.strength}};
         auto s=settings;
-        auto wave=patch->wave;
+        auto wave=patch.wave;
         resolveMicrophone(s,wave,n.hz);
         auto voice=renderInstrumentVoice(path,s,wave);
         for(int i=0;i<int(voice.samples.size()) && voice.offset+i<length;++i) {
@@ -290,6 +299,38 @@ int previewScore(int argc,char** argv) {
     return out?0:4;
 }
 int main(int argc,char** argv) {
+    // Exercise the same serializer and loader as Save as in the instrument panel.
+    // The fitter supplies a new, temporary preferences path.
+    if(argc>=2 && std::string_view(argv[1])=="--write-preset") {
+        try {
+            if(argc<5 || argc%2==0 || std::filesystem::exists(argv[4])) return 4;
+            auto patch=adjustedPatch(argv[2],argc,argv,5);
+            patch.name=argv[3];
+            if(patch.name.empty() || patch.name.size()>63 || patch.name.find_first_of("\r\n")!=std::string::npos)
+                throw std::runtime_error("Invalid preset name.");
+            Preferences prefs;
+            prefs.customInstruments.push_back(patch);
+            std::string error;
+            if(!prefs.save(argv[4],error)) throw std::runtime_error(error);
+            auto loaded=Preferences::load(argv[4]);
+            if(loaded.customInstruments.size()!=1) throw std::runtime_error("Preset did not reload.");
+            auto& copy=loaded.customInstruments.front();
+            if(copy.family!=patch.family || copy.name!=patch.name || copy.settings.preset!=patch.settings.preset)
+                throw std::runtime_error("Preset identity changed.");
+            for(auto controls:{instrumentControls(patch.settings.preset),recordingControls()})
+                for(auto& c:controls) if(copy.settings.*c.value!=patch.settings.*c.value)
+                    throw std::runtime_error("Preset control changed.");
+            return 0;
+        } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}
+    }
+    if(argc>=2 && std::string_view(argv[1])=="--preset-score") {
+        try {
+            if(argc!=6) return 4;
+            auto prefs=Preferences::load(argv[3]);
+            if(prefs.customInstruments.size()!=1) throw std::runtime_error("Expected one custom preset.");
+            return pianoTexture(argv[4],argv[2],nullptr,std::stod(argv[5]),{},&prefs.customInstruments.front());
+        } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}
+    }
     if(argc>=6 && argc%2==0 && std::string_view(argv[1])=="--preview-score") {
         try {return previewScore(argc,argv);}
         catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 4;}

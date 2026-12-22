@@ -13,32 +13,34 @@ score = Path(__file__).with_name('c3_fitted.txt')
 bands = [20,150,250,500,800,1200,2000,5000]
 
 
-def loudness(clip):
+def loudness(clip, target=-20):
     result = subprocess.run(['ffmpeg','-nostdin','-hide_banner','-f','f32le',
                              '-ar',str(RATE),'-ac','2','-i','-','-af',
                              'loudnorm=print_format=json','-f','null','-'],
                             input=clip.astype('<f4').tobytes(), capture_output=True,check=True)
     log = result.stderr.decode(errors='replace')
     stats = json.JSONDecoder().raw_decode(log[log.rindex('{'):])[0]
-    gain = -20-float(stats['input_i'])
+    gain = target-float(stats['input_i'])
+    if not np.isfinite(gain):
+        raise ValueError('Cannot measure integrated loudness for this signal')
     if gain+float(stats['input_tp'])>=0:
         raise ValueError('Insufficient peak headroom')
     return gain
 
 
-def describe(audio):
+def describe(audio, target=-20):
     mid = np.repeat(audio.mean(axis=1,keepdims=True),2,axis=1)
     hz = np.fft.rfftfreq(len(audio),1/RATE)
     spectrum = np.fft.rfft(audio,axis=0)
     def ratio(a,b):
-        return round(float(20*np.log10(np.linalg.norm(a)/np.linalg.norm(b))),2)
+        return round(float(20*np.log10(max(1e-12,np.linalg.norm(a))/max(1e-12,np.linalg.norm(b)))),2)
     balance, width = [], []
     for lo,hi in zip(bands,bands[1:]):
         l,r = spectrum[(hz>=lo)&(hz<hi)].T
         balance.append(ratio(r,l))
         width.append(ratio(l-r,l+r))
-    return dict(balance=balance,width=width,gain=[loudness(audio),loudness(mid)],
-                pcm=base64.b64encode(np.rint(audio*32768).astype('<i2').tobytes()).decode())
+    return dict(balance=balance,width=width,gain=[loudness(audio,target),loudness(mid,target)],
+                pcm=base64.b64encode(np.clip(np.rint(audio*32768),-32768,32767).astype('<i2').tobytes()).decode())
 
 
 if __name__ == '__main__':

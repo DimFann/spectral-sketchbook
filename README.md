@@ -71,6 +71,7 @@ For DSP tests without downloading the GUI dependencies, configure with `-DSPECTR
 - [User guide](docs/user-guide.md) — controls, audio workflows, projects, and preferences.
 - [Waveform, stereo, and display colors](docs/timbre.md) — the rotating barrel picker, color-vision settings, stereo pan, and stored timbres.
 - [Architecture](docs/architecture.md) — design map and implementation notes.
+- [Keyed instrument fitting](docs/keyed-instrument-workflow.md) - automated presets, stroke reconstruction, listening tests and spectral comparisons.
 - [Testing and validation](docs/testing.md) — test commands, coverage, and smoke-test requirements.
 - [Limitations](docs/limitations.md) — current constraints and future extension areas.
 - [Project format](docs/project-format.md) — `.ssk` binary format and compatibility rules.
