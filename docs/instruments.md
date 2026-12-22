@@ -21,6 +21,8 @@ Stroke lists preserve gesture times, pitches and strengths. They omit recording 
 
 ## Grand piano
 
+**Keys > Steinway B** uses the same editable modal grand engine as C3 Close. It has a softer hammer, a shorter natural decay and wider reflections. For a ringing chord, extend the stroke or increase Pedal. The [Model B listening study](steinway-b-study.md) explains how it was fitted.
+
 Try **Keys > Studio Grand** for a clear, focused attack. **Concert Grand** has a longer, fuller sound. **Warm Grand** uses softer hammers and a little pedal. **Bright Grand** emphasizes the strike, while **Intimate Grand** narrows the stereo field. **Unison Grand** retains the preceding bass and hammer response. **Stage Grand** keeps the previous steady midrange. **Bridge Grand** preserves the earlier short damper response. **Room Grand** preserves the earlier room response and linear release. **Dry Grand** retains the first multi-string grand. **Classic Piano** retains the original simpler piano. To hear the revised sound after an upgrade, explicitly select Concert Grand or Studio Grand. Existing strokes stay on their recorded engine.
 
 **Hammer** changes both the contact noise and the upper partials. **Resonance** blends in the soundboard. **Pedal** lifts the dampers for this gesture, extending the release by up to three seconds and adding sympathetic ringing at related pitches. In Fine controls, use **Sustain** for held-string decay, **Unison** for the spread between strings and **Stereo width** for the body reflections. With the microphone and additional room disabled, minimum width is mono. The barrel still sets pan and blends in its oscillator through **Barrel mix**.

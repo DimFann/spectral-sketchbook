@@ -27,6 +27,15 @@ int main() {
     }
     check(families.size()>=18 && ids.contains("Keys/Concert Grand") && ids.contains("Keys/Pipe Organ") &&
           ids.contains("Keys/Harpsichord") && ids.contains("Hi-Hat/Open"),"Missing core sounds");
+    check(ids.contains("Keys/C3 Close") && ids.contains("Keys/C3 Showroom") &&
+          ids.contains("Keys/Steinway B"),"Missing fitted grand piano presets");
+    library.instrumentChoice="Keys/Steinway B Study";
+    library.instrumentFavorites={library.instrumentChoice};
+    std::string migrationError;
+    check(library.save(folder/"prefs.ini",migrationError),"Save former piano selection");
+    auto migrated=Preferences::load(folder/"prefs.ini");
+    check(migrated.instrumentChoice=="Keys/Steinway B" &&
+          migrated.instrumentFavorites==std::vector<std::string>{"Keys/Steinway B"},"Restore renamed piano");
     library.instrumentChoice="Keys/Concert Grand";
     library.instrumentFavorites={"Keys/Concert Grand","Hi-Hat/Open"};
     auto& recording=library.drawBrush.instrument;

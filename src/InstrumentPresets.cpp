@@ -233,6 +233,13 @@ const std::vector<InstrumentPatch>& factoryInstruments() {
             hall.roomDamping=.32f;hall.roomWidth=.85f;
             auto& treble=add("Keys","C3 Treble End",C3);
             treble.micSide=1;
+
+            // Shared modal grand engine, fitted to three passages of the Model B.
+            auto& study=add("Keys","Steinway B",C3);
+            study.character=.58f;study.punch=.30f;study.metal=.53f;study.noise=.075f;
+            study.brightness=.84f;study.decay=1.65f;study.vibrato=.14f;study.release=.38f;
+            study.spread=.039f;study.micSide=1;
+            study.roomMix=.55f;study.roomSize=2.8f;study.roomDamping=.65f;study.roomWidth=1;
         }
         {auto& s=add("Keys","Treble End Grand",Grand); s.brightness=.68f; s.character=.66f; s.metal=.63f; s.detune=.34f; s.decay=3.6f;s.micSide=1;}
         {

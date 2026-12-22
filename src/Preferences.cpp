@@ -73,8 +73,11 @@ Preferences Preferences::load(const std::filesystem::path& path) {
         else if(key=="draw.softness") number(value,p.drawBrush.softness,0,2);
         else if(key=="draw.pressure_opacity") boolean(value,p.drawBrush.pressureOpacity);
         else if(key=="draw.random_phase") boolean(value,p.drawBrush.randomPhase);
-        else if(key=="instrument.choice") p.instrumentChoice=value;
-        else if(key=="instrument.favorite") p.instrumentFavorites.emplace_back(value);
+        else if(key=="instrument.choice" || key=="instrument.favorite") {
+            if(value=="Keys/Steinway B Study") value="Keys/Steinway B";
+            if(key=="instrument.choice") p.instrumentChoice=value;
+            else p.instrumentFavorites.emplace_back(value);
+        }
         else if(key=="instrument.custom") {
             std::istringstream row{std::string(value)};
             row.imbue(std::locale::classic());
